@@ -169,6 +169,7 @@ public class Flux extends Application {
         targetId = "";
         targetAddr = h.addr;
         byte[] pin = h.identity.length() == 64 ? Hex.parse(h.identity) : null;
+        Trust.prepareBundle(this, Hex.of(devicePublicKey()));
         Native.connect("", h.addr, password, remember, forceRelay, pin);
     }
 
@@ -239,6 +240,7 @@ public class Flux extends Application {
         }
         targetId = isId ? target : "";
         targetAddr = direct;
+        Trust.prepareBundle(this, Hex.of(devicePublicKey()));
         Native.connect(isId ? target : "", direct, password, remember, forceRelay, pin);
     }
 

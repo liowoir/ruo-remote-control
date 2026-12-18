@@ -8,6 +8,7 @@
 #include "../win/sysmon.h"
 #include "../core/sysstats.h"
 #include "../client-win/resmon_view.h"
+#include "../win/trustsync.h"
 #include "../win/winutil.h"
 #include <algorithm>
 #include <cmath>
@@ -125,17 +126,24 @@ int ProbeMain(const std::wstring& where, int seconds) {
     caps.codecs = proto::CODEC_H264 | proto::CODEC_HEVC;
     caps.fps = 60;
     caps.maxKbps = 150000;
-    if (!ep.Start(id, "RRC 測試探針", "", caps, cb)) return 1;
+    win::Ini ci = win::LoadIni(win::AppDataDir() + L"\\client.ini");  // signaling server, for connecting by ID
+    if (!ep.Start(id, "RRC 測試探針", ci["server"], caps, cb)) return 1;
     ConnectTarget t;
-    t.direct = win::Utf8(where);
+    std::string w8 = win::Utf8(where);
+    if (w8.size() >= 6 && std::all_of(w8.begin(), w8.end(), ::isdigit)) t.hostId = w8;  // by ID, through the server
+    else t.direct = w8;
     t.rememberDevice = false;
+    char pw[64];
+    if (GetEnvironmentVariableA("RRC_PROBE_PASSWORD", pw, sizeof pw)) t.password = pw;  // e.g. a connection code
+    t.trustBundle = trustsync::MyBundle(id.pk);
+    t.forceRelay = GetEnvironmentVariableA("RRC_PROBE_RELAY", pw, sizeof pw) > 0;
     ep.Connect(t);
-    for (int i = 0; i < 100 && ep.State() != ClientState::Connected; i++) {
+    for (int i = 0; i < 150 && ep.State() != ClientState::Connected; i++) {
         if (ep.State() == ClientState::Failed) break;
         Sleep(100);
     }
     if (ep.State() != ClientState::Connected) {
-        FWARN("probe: could not connect to %s", t.direct.c_str());
+        FWARN("probe: could not connect to %s", w8.c_str());
         return 2;
     }
     Writer sub;

@@ -28,6 +28,7 @@ static std::wstring Folder(REFKNOWNFOLDERID id) {
 }
 
 static std::wstring InstallDir() { return Folder(FOLDERID_LocalAppData) + L"\\Programs\\RRC"; }
+std::wstring InstallFolder() { return InstallDir(); }
 
 // Runs a console tool hidden; returns its exit code.
 static DWORD Run(const std::wstring& cmd) {

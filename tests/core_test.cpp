@@ -491,6 +491,116 @@ static void TestSession() {
     lanHost.Stop();
 }
 
+// A one-way PC (no Google account): paired once with its connection code by a certified controller of the account;
+// afterwards any certified controller gets in with its certificate bundle, nobody else does.
+static void TestOwsPairing() {
+    printf("[one-way pairing]\n");
+    using namespace flux::trust;
+    auto make = [](const Identity& issuer, const uint8_t* subject, uint8_t role) {
+        Cert c;
+        memcpy(c.subject, subject, 32);
+        c.role = role;
+        memcpy(c.issuer, issuer.pk, 32);
+        c.issued = 1000;
+        c.name = "d";
+        auto m = c.Signed();
+        issuer.Sign(m.data(), m.size(), c.sig);
+        return c;
+    };
+    Identity root = Identity::Generate(), ctl = Identity::Generate(), ctl2 = Identity::Generate();
+    Store account;  // what the controllers know (from the account's Drive)
+    account.SetRoot(root.pk);
+    account.Add(make(root, ctl.pk, ROLE_CONTROLLER));
+    account.Add(make(ctl, ctl2.pk, ROLE_CONTROLLER));  // approved later by the first one
+    Identity evilRoot = Identity::Generate(), evil = Identity::Generate();
+    Store evilAcc;  // a stranger's own "account"
+    evilAcc.SetRoot(evilRoot.pk);
+    evilAcc.Add(make(evilRoot, evil.pk, ROLE_CONTROLLER));
+
+    std::mutex mu;
+    Store ows;  // the one-way PC's local store (no root until paired)
+    HostConfig hc;
+    hc.hostId = "777777777";
+    hc.name = "ows";
+    hc.identity = Identity::Generate();
+    RandomBytes(hc.pwSalt, 16);
+    hc.port = 47993;
+    HostEndpoint host;
+    HostEndpoint::Callbacks hcb;
+    hcb.onTrustBundle = [&](const uint8_t pk[32], const std::string& b, bool pairing) {
+        Store theirs;
+        if (!ReadBundle(b, &theirs) || !theirs.Valid(pk, ROLE_CONTROLLER)) return false;
+        std::lock_guard<std::mutex> lk(mu);
+        if (!ows.HasRoot()) {
+            if (!pairing) return false;
+            ows.SetRoot(theirs.Root());
+        } else if (memcmp(ows.Root(), theirs.Root(), 32)) return false;
+        for (auto& c : theirs.All()) ows.Add(c);
+        for (auto& r : theirs.Revokes()) ows.AddRevoke(r);
+        return ows.Valid(pk, ROLE_CONTROLLER);
+    };
+    hcb.isTrusted = [&](const uint8_t pk[32]) {
+        std::lock_guard<std::mutex> lk(mu);
+        return ows.Valid(pk, ROLE_CONTROLLER);
+    };
+    CHECK(host.Start(hc, hcb), "ows host start");
+    host.SetAccessPolicy(false, false);
+    host.SetPairSecret(0x5A5A5);
+    std::string code = MakePairCode(hc.identity.pk, 0x5A5A5);
+    ClientCaps caps;
+    auto attempt = [&](const Identity& id, const Store& st, const std::string& pw, int* why) {
+        ClientEndpoint c;
+        std::atomic<int> s{0}, r{0};
+        ClientEndpoint::Callbacks cb;
+        cb.onState = [&](ClientState x, FailReason y) { s = (int)x; r = (int)y; };
+        c.Start(id, "c", "", caps, cb);
+        ConnectTarget t;
+        t.direct = "127.0.0.1:47993";
+        t.password = pw;
+        t.trustBundle = MakeBundle(st, id.pk);
+        c.Connect(t);
+        WaitFor([&] { return s == (int)ClientState::Connected || s == (int)ClientState::Failed; }, 8000);
+        *why = r;
+        bool ok = s == (int)ClientState::Connected;
+        c.Stop();
+        return ok;
+    };
+    int why = 0;
+    uint8_t fp[5];
+    uint32_t sec = 0;
+    CHECK(ParsePairCode(code, fp, &sec) && sec == 0x5A5A5 && code.size() == 14, "code format %s", code.c_str());
+    std::string lower = code;
+    for (auto& ch : lower) ch = (char)tolower(ch);
+    CHECK(ParsePairCode(lower, fp, &sec) && sec == 0x5A5A5, "code is case-insensitive");
+    CHECK(!attempt(ctl, account, "", &why), "unpaired: a certified controller without the code is refused");
+    std::string wrong = MakePairCode(hc.identity.pk, 0x12345);
+    CHECK(!attempt(ctl, account, wrong, &why) && why == (int)FailReason::PairCodeWrong, "wrong code refused (%d)", why);
+    Identity other = Identity::Generate();
+    CHECK(!attempt(ctl, account, MakePairCode(other.pk, 0x5A5A5), &why) && why == (int)FailReason::PairCodeWrong,
+          "a code for another computer is refused before answering (%d)", why);
+    CHECK(attempt(ctl, account, code, &why), "right code + certified controller pairs (%d)", why);
+    CHECK(attempt(ctl, account, code, &why), "reconnect with the old code text still works (already known)");
+    host.SetPairSecret(0);  // the app clears the code once paired
+    CHECK(attempt(ctl2, account, "", &why), "another certified controller gets in with its bundle only (%d)", why);
+    CHECK(!attempt(evil, evilAcc, "", &why), "a stranger's self-made account is refused");
+    host.SetPairSecret(0x11111);  // even with a fresh code, another account cannot take over a paired PC
+    CHECK(!attempt(evil, evilAcc, MakePairCode(hc.identity.pk, 0x11111), &why), "re-pairing to another account refused");
+    // Revocation delivered by a controller.
+    Revoke rv;
+    memcpy(rv.subject, ctl2.pk, 32);
+    rv.role = ROLE_CONTROLLER;
+    memcpy(rv.issuer, ctl.pk, 32);
+    auto m = rv.Signed();
+    ctl.Sign(m.data(), m.size(), rv.sig);
+    account.AddRevoke(rv);
+    CHECK(attempt(ctl, account, "", &why), "controller connects and delivers the revocation");
+    CHECK(!attempt(ctl2, account, "", &why), "revoked controller refused afterwards");
+    Identity loose = Identity::Generate();  // (last: the host locks out for 60 s after 5 failures in a minute)
+    CHECK(!attempt(loose, account, "", &why), "a device without certificate is refused");
+    host.Stop();
+    printf("one-way pairing ok\n");
+}
+
 // A host bound to a Google account: only devices in the owner's device list (the app's isTrusted callback) get in;
 // LAN trust and password logins are off, and the client is told why (AccountRejected).
 static void TestAccount() {
@@ -567,6 +677,7 @@ static void TestAccount() {
 }
 
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     NetInit();
     SetLogSink([](LogLevel l, const char* m) {
         if (l != LogLevel::Debug) printf("    · %s\n", m);
@@ -577,6 +688,7 @@ int main() {
     TestVideoLoss();
     TestSession();
     TestAccount();
+    TestOwsPairing();
     printf(g_failures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", g_failures);
     return g_failures ? 1 : 0;
 }

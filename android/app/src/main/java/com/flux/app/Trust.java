@@ -41,6 +41,11 @@ final class Trust {
         return Native.trustSubjects(p(c).getString("trust_root", ""), list(c, "trust_certs"), list(c, "trust_revokes"), ROLE_CONTROLLER);
     }
 
+    /** Hands this phone's certificate chain to the next connection (a one-way PC has no other way to learn it). */
+    static void prepareBundle(Context c, String devicePkHex) {
+        Native.trustBundle(p(c).getString("trust_root", ""), list(c, "trust_certs"), list(c, "trust_revokes"), devicePkHex);
+    }
+
     /** The code to show while this phone waits for approval ("" if none). */
     static String pendingCode(Context c) { return p(c).getString("pend_code", ""); }
 

@@ -16,6 +16,7 @@ int OwsMain(HINSTANCE inst);                 // ows_app.cpp: status window (inst
 // First run of RRC_ows on a PC: forget every key a full RRC may have left in %APPDATA%\RRC (its device key could
 // otherwise still be a certified controller, its host key a certified full computer) and start with a new identity.
 void OwsFreshIdentity();
+std::wstring InstallFolder();  // %LOCALAPPDATA%\Programs\RRC
 #else
 constexpr bool kOwsBuild = false;
 constexpr const wchar_t* kExeName = L"RRC.exe";

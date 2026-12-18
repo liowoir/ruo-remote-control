@@ -86,6 +86,8 @@ public:
     // Name of a valid certificate (or "").
     std::string Name(const uint8_t subject[32], uint8_t role) const;
 
+    // The certificates proving `subject` holds `role` (its chain up to the root), empty if not valid.
+    std::vector<Cert> Chain(const uint8_t subject[32], uint8_t role) const;
     // Text form (one "c <cert>" / "v <revoke>" per line) for the local cache.
     std::string Save() const;
     void Load(const std::string& text);
@@ -97,5 +99,21 @@ private:
     std::multimap<std::string, Cert> certs_;  // Key() -> certs (several issuers possible)
     std::map<std::string, Revoke> revokes_;   // Key() -> revoke
 };
+
+// What a controller hands a computer when it connects (inside the encrypted, authenticated session): the account root,
+// its own certificate chain and every revocation it knows. Lets a computer that has no Google account (RRC_ows) check
+// controllers itself. Text: "r <root hex>" then cache lines.
+std::string MakeBundle(const Store& st, const uint8_t subject[32]);
+// Parses a bundle into `out` (root set from the bundle; signatures checked by Add / AddRevoke).
+bool ReadBundle(const std::string& text, Store* out);
+
+// One-time connection code a computer without a Google account (RRC_ows) shows, e.g. "7K3M-QX9D-2HPA" (Crockford
+// base32, 60 bits): 40 bits fingerprint of the computer's identity key + a 20-bit secret. The controller checks the
+// fingerprint BEFORE answering, so nobody in between can pose as the computer (and learn anything about the secret);
+// the secret itself only has to survive online guessing (the computer allows a few tries, then makes a new code).
+std::string MakePairCode(const uint8_t hostPk[32], uint32_t secret);
+bool ParsePairCode(const std::string& code, uint8_t fp[5], uint32_t* secret);  // false: not a code
+bool PairCodeMatchesHost(const uint8_t fp[5], const uint8_t hostPk[32]);
+void PairProof(uint32_t secret, const uint8_t transcript[32], uint8_t out[32]);
 
 }  // namespace flux::trust

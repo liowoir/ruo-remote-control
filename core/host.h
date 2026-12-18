@@ -47,6 +47,10 @@ public:
     struct Callbacks {
         std::function<bool(const uint8_t pk[32])> isTrusted;
         std::function<void(const uint8_t pk[32], const std::string& name)> addTrusted;
+        // Signed control: the certificate bundle a connecting device handed over (trust::MakeBundle), before the
+        // trust check. `pairing` = it proved the one-time connection code (the app may pin the bundle's root then).
+        // Return false to refuse a pairing.
+        std::function<bool(const uint8_t pk[32], const std::string& bundle, bool pairing)> onTrustBundle;
         std::function<void(const ClientInfo&)> onClientJoined;
         std::function<void(uint32_t connId)> onClientLeft;
         std::function<void(uint32_t connId, uint8_t stream, const uint8_t* msg, size_t n)> onMessage;
@@ -59,6 +63,13 @@ public:
     // Live change of how strangers may get in (the host app flips this when an owner Google account is bound).
     // allowPassword == false means "locked to the owner's account": password logins are refused and a device that is
     // not trusted is told REJ_ACCOUNT (the app's isTrusted callback is what admits the owner's devices).
+    // One-way PC: the secret of the connection code it shows (trust::MakePairCode); 0 = no code. Five wrong tries in a
+    // row clear it (the app shows that; a new code only on the user's request).
+    void SetPairSecret(uint32_t secret) {
+        pairSecret_ = secret;
+        pairFails_ = 0;
+    }
+    uint32_t PairSecret() const { return pairSecret_; }
     void SetAccessPolicy(bool lanTrust, bool allowPassword) {
         lanTrust_ = lanTrust;
         allowPassword_ = allowPassword;
@@ -119,6 +130,8 @@ private:
     std::string LocalList();
     bool LanTrusted(const Path& p) const;
     std::atomic<bool> lanTrust_{false}, allowPassword_{true};
+    std::atomic<uint32_t> pairSecret_{0};
+    std::atomic<int> pairFails_{0};
     std::atomic<bool> allowPc_{true}, allowMobile_{true};
 
     HostConfig cfg_;

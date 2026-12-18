@@ -319,6 +319,56 @@ bool InitRoot(const Identity& device, std::string* report) {
     return true;
 }
 
+std::string MyBundle(const uint8_t devicePk[32]) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return trust::MakeBundle(LoadStore(), devicePk);
+}
+
+bool AcceptBundle(const uint8_t pk[32], const std::string& bundle, bool pairing) {
+    trust::Store theirs;
+    if (!trust::ReadBundle(bundle, &theirs) || !theirs.Valid(pk, trust::ROLE_CONTROLLER)) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    win::Ini ini;
+    trust::Store st = LoadStore(&ini);
+    if (!st.HasRoot()) {
+        if (!pairing) return false;
+        // The owner's builds carry their account root: pair only to that one (a leaked code is then harmless).
+        uint8_t baked[32];
+        if (*gauth::kTrustRoot && FromHex(gauth::kTrustRoot, baked, 32) && memcmp(baked, theirs.Root(), 32)) {
+            FWARN("trust: pairing refused -- not the account this build belongs to");
+            return false;
+        }
+        // First pairing of a one-way PC (the connection code was proven): this account's root from now on.
+        ini["root"] = Hex(theirs.Root(), 32);
+        ini["paired_by"] = theirs.Name(pk, trust::ROLE_CONTROLLER);
+        win::SaveIni(IniPath(), ini);
+        st.SetRoot(theirs.Root());
+        FLOG("trust: paired -- the account root %s... is pinned", Hex(theirs.Root(), 4).c_str());
+    } else if (memcmp(st.Root(), theirs.Root(), 32)) {
+        return false;  // another account
+    }
+    size_t added = 0;
+    for (auto& c : theirs.All()) added += st.Add(c) ? 1 : 0;
+    for (auto& r : theirs.Revokes()) added += st.AddRevoke(r) ? 1 : 0;
+    if (added) SaveStore(st);
+    return st.Valid(pk, trust::ROLE_CONTROLLER);
+}
+
+std::string PairedBy() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return win::LoadIni(IniPath())["paired_by"];
+}
+
+void ResetPairing() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    win::Ini ini = win::LoadIni(IniPath());
+    ini.erase("root");
+    ini.erase("paired_by");
+    win::SaveIni(IniPath(), ini);
+    DeleteFileW(CertsPath().c_str());
+    FLOG("trust: pairing reset (no account root any more)");
+}
+
 void WebSubject(const std::string& token, const uint8_t hostPk[32], uint8_t out[32]) {
     std::string m = "rrc-web-v1" + std::string((const char*)hostPk, 32) + token;
     Hash(m.data(), m.size(), out, 32);

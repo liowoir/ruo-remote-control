@@ -1696,6 +1696,8 @@ ConnectTarget MakeTarget(const std::string& target, std::string* name) {
             identity = sv.identity;
         }
     *name = DisplayName(identity, *name);
+    // Signed control: our certificate chain travels with every connection (a one-way PC has no other way to learn it).
+    t.trustBundle = trustsync::MyBundle(g_identity.pk);
     return t;
 }
 

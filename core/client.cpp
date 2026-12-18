@@ -1,4 +1,5 @@
 #include "client.h"
+#include "trust.h"
 #include "handshake.h"
 #include <algorithm>
 
@@ -19,7 +20,10 @@ const char* FailReasonText(FailReason r) {
     case FailReason::HostClosed: return "主機已中斷連線";
     case FailReason::BadAddress: return "主機位址格式錯誤";
     case FailReason::AccountRejected:
-        return "這台主機只接受登入同一個 Google 帳號的裝置：請在這台電腦的設定頁登入同一個帳號，登入後約 1 分鐘內即可連線";
+        return "這台主機只接受已核准的裝置：請在這台電腦登入同一個 Google 帳號，並在已核准的裝置上按「核准」"
+               "（單純執行端：第一次連線請在密碼欄輸入它畫面上的連接碼）";
+    case FailReason::PairCodeWrong:
+        return "連接碼不對、已過期，或不是這台電腦的：請看單純執行端畫面上目前的連接碼和 ID";
     case FailReason::DeviceKindOff:
         return "這台主機沒有開放這類裝置連線：請到主機的 RRC 設定頁，打開「允許其他電腦連線」或「允許手機/平板連線」";
     }
@@ -192,7 +196,16 @@ void ClientEndpoint::OnHelloAck(const Path& from, const uint8_t* p, size_t n) {
     uint8_t t[32];
     Transcript(helloBody_.data(), helloBody_.size(), body, bodyLen - 64, t);
     if (!VerifySig(hid, sig, t, 32)) return;  // forged or corrupted: ignore
-    if (target_.hasPinnedKey && !Equal32(hid, target_.pinnedKey)) {
+    // A one-way PC's connection code carries its identity fingerprint: check it before telling the host anything.
+    uint8_t codeFp[5];
+    uint32_t codeSecret = 0;
+    bool pairCode = trust::ParsePairCode(target_.password, codeFp, &codeSecret);
+    if (pairCode && !trust::PairCodeMatchesHost(codeFp, hid)) {
+        FWARN("connection code does not belong to this computer -- not answering");
+        SetState(ClientState::Failed, FailReason::PairCodeWrong);
+        return;
+    }
+    if (!pairCode && target_.hasPinnedKey && !Equal32(hid, target_.pinnedKey)) {
         SetState(ClientState::Failed, FailReason::HostKeyChanged);
         return;
     }
@@ -236,7 +249,7 @@ void ClientEndpoint::OnHelloAck(const Path& from, const uint8_t* p, size_t n) {
     });
 
     Writer w;
-    uint8_t method = paired || target_.password.empty() ? 1 : 2;
+    uint8_t method = paired || target_.password.empty() ? 1 : pairCode ? 3 : 2;  // (already known there: no code needed)
     authMethod_ = method;
     w.U16(proto::MSG_AUTH).U8(method);
     auto devMsg = AuthMessage("flux-auth-dev", t);
@@ -249,10 +262,16 @@ void ClientEndpoint::OnHelloAck(const Path& from, const uint8_t* p, size_t n) {
         PasswordProof(pwKey, t, proof);
         Wipe(pwKey, 32);
         w.Bytes(proof, 32);
+    } else if (method == 3) {
+        uint8_t proof[32];
+        trust::PairProof(codeSecret, t, proof);
+        w.Bytes(proof, 32);
     }
     w.U8(target_.rememberDevice ? 1 : 0);
     w.U8(caps_.codecs).U16(caps_.maxW).U16(caps_.maxH).U16(caps_.fps).U32(caps_.maxKbps).U8(caps_.mode).U8(caps_.flags).U8(caps_.codecPref)
         .U32(caps_.minKbps).U8(caps_.deviceKind);
+    // Signed control: hand the host our certificate chain (it may have no other way to learn it).
+    w.U32((uint32_t)target_.trustBundle.size()).Bytes(target_.trustBundle.data(), target_.trustBundle.size());
 
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -274,7 +293,8 @@ void ClientEndpoint::OnMessage(uint8_t stream, const uint8_t* m, size_t n) {
             uint8_t reason = r.U8();
             paired_ = r.U8() != 0;
             if (!ok) {
-                SetState(ClientState::Failed, reason == proto::REJ_ACCOUNT       ? FailReason::AccountRejected
+                SetState(ClientState::Failed, authMethod_ == 3 && reason != proto::REJ_DEVICE_KIND ? FailReason::PairCodeWrong
+                                              : reason == proto::REJ_ACCOUNT       ? FailReason::AccountRejected
                                               : reason == proto::REJ_DEVICE_KIND ? FailReason::DeviceKindOff
                                               : target_.password.empty()         ? FailReason::PasswordRequired
                                                                                  : FailReason::WrongPassword);

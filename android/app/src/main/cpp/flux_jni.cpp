@@ -340,12 +340,20 @@ JFN(void, discover)(JNIEnv*, jclass) {
     if (g_client) g_client->Discover();
 }
 
+// Signed control: this phone's certificate bundle, handed to every computer it connects to (set before connect()).
+static std::mutex g_bundleMu;
+static std::string g_bundle;
+
 JFN(void, connect)(JNIEnv* e, jclass, jstring hostId, jstring direct, jstring password, jboolean remember, jboolean forceRelay, jbyteArray pinned) {
     if (!g_client) return;
     ConnectTarget t;
     t.hostId = CStr(e, hostId);
     t.direct = CStr(e, direct);
     t.password = CStr(e, password);
+    {
+        std::lock_guard<std::mutex> lk(g_bundleMu);
+        t.trustBundle = g_bundle;
+    }
     t.rememberDevice = remember;
     t.forceRelay = forceRelay;
     if (pinned && e->GetArrayLength(pinned) == 32) {
@@ -571,4 +579,20 @@ JFN(jstring, trustOwnerHash)(JNIEnv* e, jclass, jstring sub) {
     uint8_t h[32];
     Hash(m.data(), m.size(), h, 32);
     return e->NewStringUTF(Hex(h, 32).c_str());
+}
+
+// root + this device's certificate chain + revocations (trust::MakeBundle), "" if it is no controller; and remember it
+// for the next connect().
+JFN(jstring, trustBundle)(JNIEnv* e, jclass, jstring rootHex, jobjectArray certs, jobjectArray revokes, jstring subjectHex) {
+    std::string b;
+    uint8_t s[32];
+    if (FromHex(CStr(e, subjectHex), s, 32)) {
+        trust::Store st = TrustStoreOf(e, rootHex, certs, revokes);
+        b = trust::MakeBundle(st, s);
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_bundleMu);
+        g_bundle = b;
+    }
+    return e->NewStringUTF(b.c_str());
 }

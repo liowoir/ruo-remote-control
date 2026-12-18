@@ -15,7 +15,7 @@
 #include <shellapi.h>
 #include <cwchar>
 
-const char* kFluxVersion = "0.9.51";
+const char* kFluxVersion = "0.9.52";
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     int argc = 0;
@@ -38,7 +38,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 #ifdef RRC_OWS
     if (role != 1 && role != 2 && role != 3 && role != 10 && role != 11) role = 0;  // a one-way PC has no tools
-    OwsFreshIdentity();
+    if (role == 0 || role == 1 || role == 2) OwsFreshIdentity();  // (not for the SYSTEM service roles)
 #endif
     int rc;
     switch (role) {

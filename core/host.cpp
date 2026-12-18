@@ -1,4 +1,5 @@
 #include "host.h"
+#include "trust.h"
 #include "handshake.h"
 #include <algorithm>
 
@@ -275,7 +276,7 @@ void HostEndpoint::OnAuth(uint32_t connId, const uint8_t* m, size_t n) {
     uint8_t method = r.U8();
     uint8_t sig[64], proof[32]{};
     r.Bytes(sig, 64);
-    if (method == 2) r.Bytes(proof, 32);
+    if (method == 2 || method == 3) r.Bytes(proof, 32);
     bool remember = r.U8() != 0;
     ClientCaps caps;
     caps.codecs = r.U8();
@@ -290,6 +291,14 @@ void HostEndpoint::OnAuth(uint32_t connId, const uint8_t* m, size_t n) {
     }
     if (r.ok() && r.left() >= 4) caps.minKbps = r.U32();
     if (r.ok() && r.left() >= 1) caps.deviceKind = r.U8();
+    std::string bundle;
+    if (r.ok() && r.left() >= 4) {
+        uint32_t bn = r.U32();
+        if (bn <= 64 * 1024 && r.left() >= bn) {
+            bundle.resize(bn);
+            r.Bytes((uint8_t*)bundle.data(), bn);
+        }
+    }
 
     uint8_t t[32], pk[32];
     std::string name;
@@ -305,8 +314,28 @@ void HostEndpoint::OnAuth(uint32_t connId, const uint8_t* m, size_t n) {
     }
     auto devMsg = AuthMessage("flux-auth-dev", t);
     bool ok = r.ok() && VerifySig(pk, sig, devMsg.data(), devMsg.size());
+    if (ok && method == 3) {  // a one-way PC's connection code
+        uint8_t expect[32];
+        uint32_t secret = pairSecret_;
+        if (secret) trust::PairProof(secret, t, expect);
+        ok = secret && Equal32(expect, proof);
+        if (!ok && secret && ++pairFails_ >= 5) {
+            pairSecret_ = 0;
+            FWARN("connection code: 5 wrong tries -- a new code will be made");
+        }
+        if (ok) {
+            pairFails_ = 0;
+            ok = cb_.onTrustBundle && cb_.onTrustBundle(pk, bundle, true);
+            if (!ok) FWARN("'%s' knew the connection code but did not prove a valid controller certificate", name.c_str());
+        }
+    } else if (ok && !bundle.empty() && cb_.onTrustBundle) {
+        cb_.onTrustBundle(pk, bundle, false);
+    }
     bool paired = (cb_.isTrusted && cb_.isTrusted(pk)) || LanTrusted(conn->GetPath());
-    if (ok && method == 1) ok = paired;
+    if (ok && method == 3) {
+        ok = paired;
+        paired = true;
+    } else if (ok && method == 1) ok = paired;
     else if (ok && method == 2) {
         uint8_t expect[32];
         PasswordProof(pwKey_, t, expect);
@@ -340,8 +369,9 @@ void HostEndpoint::OnAuth(uint32_t connId, const uint8_t* m, size_t n) {
         }
         // Let the result go out, then the unauthenticated peer simply times out.
         FWARN("'%s' failed to authenticate (%s)", name.c_str(),
-              method == 1 ? (allowPassword_ ? "device not paired" : "device is not one of the owner's Google account devices")
-                          : "wrong password / password login off");
+              method == 1   ? (allowPassword_ ? "device not paired" : "device is not one of the owner's Google account devices")
+              : method == 3 ? "wrong / expired connection code"
+                            : "wrong password / password login off");
         return;
     }
     if (method == 2 && remember && cb_.addTrusted) cb_.addTrusted(pk, name);

@@ -19,7 +19,8 @@ struct DiscoveredHost {
 struct ConnectTarget {
     std::string hostId;     // via signaling server
     std::string direct;     // or "ip[:port]"
-    std::string password;   // only needed for the first (pairing) connection
+    std::string password;   // only needed for the first (pairing) connection; or a one-way PC's connection code
+    std::string trustBundle;  // signed control: root + this device's certificate chain (trust::MakeBundle)
     bool rememberDevice = true;
     bool forceRelay = false;
     bool hasPinnedKey = false;
@@ -31,7 +32,8 @@ enum class ClientState { Idle, Contacting, Punching, Handshaking, Authenticating
 enum class FailReason { None, ServerUnreachable, HostNotFound, HostUnreachable, PasswordRequired, WrongPassword,
                         HostKeyChanged, Rejected, RateLimited, Timeout, HostClosed, BadAddress,
                         AccountRejected,  // the host only accepts devices of its owner's Google account
-                        DeviceKindOff     // the host has PC or phone/tablet connections turned off
+                        DeviceKindOff,    // the host has PC or phone/tablet connections turned off
+                        PairCodeWrong     // connection code wrong / expired, or it belongs to another computer
 };
 
 class ClientEndpoint {

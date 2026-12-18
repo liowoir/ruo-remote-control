@@ -361,6 +361,63 @@ static void TrustTick(uint64_t now) {
     }
 }
 
+// One-way PC: the connection code shown in its window (ows-code.ini) until a controller pairs with it. The window
+// asks for a new code / a reset through ows-req.ini. No Google account involved anywhere.
+static void OwsPairThread() {
+    const std::wstring codeIni = win::AppDataDir() + L"\\ows-code.ini", reqIni = win::AppDataDir() + L"\\ows-req.ini";
+    // A code is made at start and when the window asks for one -- never automatically after it expired or was
+    // guessed at (5 wrong tries): an unattended, unpaired PC then offers nothing to guess.
+    uint64_t until = 0;
+    bool want = true;
+    std::string shown = "?", why;
+    while (g_running) {
+        win::Ini req = win::LoadIni(reqIni);
+        if (!req.empty()) {
+            DeleteFileW(reqIni.c_str());
+            if (req["reset"] == "1") trustsync::ResetPairing();
+            want = true;
+        }
+        uint64_t now = NowMs();
+        std::string code;
+        if (trustsync::Pinned()) {
+            g_host.SetPairSecret(0);  // paired: certified controllers just connect, no code any more
+            want = false;
+            why.clear();
+        } else {
+            if (want) {
+                uint32_t secret = 0;
+                while (!secret) secret = RandomU32() & 0xFFFFF;
+                g_host.SetPairSecret(secret);
+                until = now + 30 * 60 * 1000;
+                want = false;
+                why.clear();
+                FLOG("ows: new connection code (valid 30 minutes)");
+            } else if (g_host.PairSecret() && now > until) {
+                g_host.SetPairSecret(0);
+                why = "expired";
+            } else if (!g_host.PairSecret() && why.empty()) {
+                why = "guessed";  // the host cleared it after 5 wrong tries
+            }
+            if (g_host.PairSecret()) code = trust::MakePairCode(g_set.cfg.identity.pk, g_host.PairSecret());
+        }
+        std::string addrs;
+        for (auto& a : LocalAddrs(g_host.Port())) addrs += (addrs.empty() ? "" : "  ") + a.Str();
+        std::string state = code + "|" + g_set.cfg.hostId + "|" + why + "|" + addrs;
+        if (state != shown) {
+            shown = state;
+            win::Ini ini;
+            ini["code"] = code;
+            ini["id"] = g_set.cfg.hostId;
+            ini["paired"] = trustsync::Pinned() ? "1" : "0";
+            ini["why"] = why;
+            ini["addrs"] = addrs;
+            ini["server"] = g_set.cfg.server.empty() ? "0" : "1";
+            win::SaveIni(codeIni, ini);
+        }
+        SleepUs(1000000);
+    }
+}
+
 static void RegistryThread() {
     LoadRegistryCache();
     uint64_t last = 0;
@@ -1684,6 +1741,10 @@ int HostMain(int argc, wchar_t** argv) {
     if (!NvEncoder::Available()) FWARN("NVENC unavailable: this build needs an NVIDIA GPU to stream");
 
     HostEndpoint::Callbacks cb;
+    cb.onTrustBundle = [](const uint8_t pk[32], const std::string& bundle, bool pairing) {
+        // Pairing (connection code) exists only on a one-way PC; a full PC takes certificates under its own root only.
+        return trustsync::AcceptBundle(pk, bundle, pairing && kOwsBuild);
+    };
     cb.isTrusted = [](const uint8_t pk[32]) {
         std::string hex = Hex(pk, 32);
         if (!trustsync::Active()) {  // (under signed control a password / LAN pairing proves nothing on its own)
@@ -1747,7 +1808,7 @@ int HostMain(int argc, wchar_t** argv) {
         return 1;
     }
     ApplyAccessPolicy();
-    StartWeb();
+    if (!kOwsBuild) StartWeb();  // a one-way PC has no browser access (it has no account to approve browsers with)
     std::string lan;
     for (auto& a : LocalAddrs(g_host.Port())) lan += (lan.empty() ? "" : "  ") + a.Str();
     FLOG("sharing as '%s' (ID %s), LAN %s, LAN trust %s", g_set.cfg.name.c_str(), g_set.cfg.hostId.c_str(), lan.c_str(),
@@ -1780,6 +1841,7 @@ int HostMain(int argc, wchar_t** argv) {
     std::thread audio(AudioThread);
     std::thread watch(StallWatch);
     std::thread registry(RegistryThread);
+    if (kOwsBuild) std::thread(OwsPairThread).detach();
     if (kOwsBuild) {
         // A one-way PC has no launcher to update it and refuses pushed full builds: it fetches RRC_ows.exe itself.
         std::thread([] {

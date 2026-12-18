@@ -36,6 +36,8 @@ public final class Native {
     public static native String[] trustRootNote(String note);  // {root, signer} or null
     public static native String trustCode(int kind, String subjectHex, String hostHex, String rootHex);
     public static native String trustOwnerHash(String sub);
+    /** Builds this device's certificate bundle and keeps it for the next connect(). */
+    public static native String trustBundle(String rootHex, String[] certs, String[] revokes, String subjectHex);
     public static native void gamepadAttach(int pad, boolean attached);
     public static native void gamepad(int pad, int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
 

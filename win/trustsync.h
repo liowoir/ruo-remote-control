@@ -49,6 +49,15 @@ bool Reject(const Pending& p, std::wstring* err);
 // with `device`, and certifies every device / computer already in the account (they all predate RRC_ows).
 bool InitRoot(const Identity& device, std::string* report);
 
+// What this device hands a computer when connecting (root + own chain + revocations), "" if it is no controller.
+std::string MyBundle(const uint8_t devicePk[32]);
+// A connecting device's bundle (host side). Unpinned + `pairing` (connection code proven): pins the bundle's root.
+// Otherwise only certificates/revocations under OUR root are kept. Returns whether `pk` is now a valid controller.
+bool AcceptBundle(const uint8_t pk[32], const std::string& bundle, bool pairing);
+// One-way PC, local button only: forget the account (root + certificates) so it can be paired anew.
+void ResetPairing();
+std::string PairedBy();  // name of the device that paired this one-way PC
+
 // Web gateway: the certificate subject of a browser token, bound to the computer it was approved for. (Each
 // computer's page is its own origin, so a browser has a different token per computer anyway; binding the subject to
 // the host as well means a token a one-way PC sees when you control IT can never open any other computer.)
