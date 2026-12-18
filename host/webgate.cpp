@@ -870,4 +870,23 @@ std::string WebGate::EnsureTailscaleServe(uint16_t localPort, uint16_t httpsPort
     return url;
 }
 
+std::vector<std::string> TailscalePeerIps() {
+    std::vector<std::string> out;
+    std::string js = RunTailscale(L"status --json", 8000);
+    size_t peer = js.find("\"Peer\"");
+    if (peer == std::string::npos) return out;
+    // Each peer object has "TailscaleIPs": ["100.x.y.z", "fd7a:..."] and "Online": true/false.
+    for (size_t at = js.find("\"TailscaleIPs\"", peer); at != std::string::npos; at = js.find("\"TailscaleIPs\"", at + 1)) {
+        size_t q1 = js.find('"', js.find('[', at) + 1);
+        size_t q2 = q1 == std::string::npos ? q1 : js.find('"', q1 + 1);
+        if (q2 == std::string::npos) break;
+        std::string ip = js.substr(q1 + 1, q2 - q1 - 1);
+        size_t next = js.find("\"TailscaleIPs\"", at + 1);
+        size_t on = js.find("\"Online\"", at);
+        bool online = on != std::string::npos && (next == std::string::npos || on < next) && js.find_first_not_of(" :\t\r\n", on + 8) == js.find("true", on + 8);
+        if (online && ip.find('.') != std::string::npos) out.push_back(ip);
+    }
+    return out;
+}
+
 }  // namespace flux

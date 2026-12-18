@@ -21,6 +21,7 @@ struct ConnectTarget {
     std::string direct;     // or "ip[:port]"
     std::string password;   // only needed for the first (pairing) connection; or a one-way PC's connection code
     std::string trustBundle;  // signed control: root + this device's certificate chain (trust::MakeBundle)
+    std::vector<std::string> hints;  // ID targets: extra "ip[:port]" to ask directly (last address, Tailscale peers)
     bool rememberDevice = true;
     bool forceRelay = false;
     bool hasPinnedKey = false;
@@ -33,7 +34,8 @@ enum class FailReason { None, ServerUnreachable, HostNotFound, HostUnreachable, 
                         HostKeyChanged, Rejected, RateLimited, Timeout, HostClosed, BadAddress,
                         AccountRejected,  // the host only accepts devices of its owner's Google account
                         DeviceKindOff,    // the host has PC or phone/tablet connections turned off
-                        PairCodeWrong     // connection code wrong / expired, or it belongs to another computer
+                        PairCodeWrong,    // connection code wrong / expired, or it belongs to another computer
+                        NotFoundNearby    // ID not answering on any local / virtual / Tailscale network, and no server set
 };
 
 class ClientEndpoint {
@@ -99,6 +101,9 @@ private:
     uint32_t session_ = 0;
     std::vector<Addr> candidates_;
     bool relayRequested_ = false;
+    bool localSearch_ = false;   // ID target: still asking the nearby networks (in parallel with the server)
+    uint64_t lastSearchUs_ = 0;
+    void SearchNearby();
     Path path_;
     EphemeralKey eph_;
     uint8_t nonce_[16]{};

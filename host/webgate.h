@@ -111,4 +111,7 @@ private:
     uint64_t blockedUntilUs_ = 0;
 };
 
+// IPv4 addresses (100.x) of the other computers on this PC's tailnet that are online; empty without Tailscale.
+std::vector<std::string> TailscalePeerIps();
+
 }  // namespace flux

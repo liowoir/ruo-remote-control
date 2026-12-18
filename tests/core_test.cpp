@@ -582,6 +582,26 @@ static void TestOwsPairing() {
     CHECK(attempt(ctl, account, code, &why), "reconnect with the old code text still works (already known)");
     host.SetPairSecret(0);  // the app clears the code once paired
     CHECK(attempt(ctl2, account, "", &why), "another certified controller gets in with its bundle only (%d)", why);
+    // By ID without any server: found by asking the nearby addresses (here the hint), wrong ID -> NotFoundNearby.
+    auto byId = [&](const std::string& id, int* why) {
+        ClientEndpoint c;
+        std::atomic<int> s{0}, r{0};
+        ClientEndpoint::Callbacks cb;
+        cb.onState = [&](ClientState x, FailReason y) { s = (int)x; r = (int)y; };
+        c.Start(ctl, "c", "", caps, cb);
+        ConnectTarget t;
+        t.hostId = id;
+        t.hints.push_back("127.0.0.1:47993");
+        t.trustBundle = MakeBundle(account, ctl.pk);
+        c.Connect(t);
+        WaitFor([&] { return s == (int)ClientState::Connected || s == (int)ClientState::Failed; }, 8000);
+        *why = r;
+        bool ok = s == (int)ClientState::Connected;
+        c.Stop();
+        return ok;
+    };
+    CHECK(byId(hc.hostId, &why), "connect by ID with no server: found nearby (%d)", why);
+    CHECK(!byId("123123123", &why) && why == (int)FailReason::NotFoundNearby, "unknown ID: not found nearby (%d)", why);
     CHECK(!attempt(evil, evilAcc, "", &why), "a stranger's self-made account is refused");
     host.SetPairSecret(0x11111);  // even with a fresh code, another account cannot take over a paired PC
     CHECK(!attempt(evil, evilAcc, MakePairCode(hc.identity.pk, 0x11111), &why), "re-pairing to another account refused");

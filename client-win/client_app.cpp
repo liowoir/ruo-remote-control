@@ -8,6 +8,7 @@
 #include "../win/trustsync.h"
 #include "../win/sysmon.h"
 #include "../win/winutil.h"
+#include "../host/webgate.h"
 #include "../core/sysstats.h"
 #include "client_app.h"
 #include "resmon_view.h"
@@ -103,6 +104,8 @@ std::unique_ptr<win::ClipboardSync> g_clip;
 ClientEndpoint g_disco;  // LAN discovery only
 std::vector<DiscoveredHost> g_found;
 std::map<std::string, uint64_t> g_foundSeen;
+std::mutex g_tsMu;
+std::vector<std::string> g_tsPeers;  // the tailnet's other online computers (asked directly when connecting by ID)
 HHOOK g_kbHook;
 std::thread g_padThread;
 std::atomic<bool> g_appRunning{true};
@@ -1698,6 +1701,16 @@ ConnectTarget MakeTarget(const std::string& target, std::string* name) {
     *name = DisplayName(identity, *name);
     // Signed control: our certificate chain travels with every connection (a one-way PC has no other way to learn it).
     t.trustBundle = trustsync::MyBundle(g_identity.pk);
+    // By ID: besides the broadcast on every local / virtual-machine network, ask the addresses where we last saw it and
+    // every Tailscale peer directly (broadcasts do not cross Tailscale). A server, if set, is asked at the same time.
+    if (isId) {
+        for (auto& sv : g_saved)
+            if (sv.id == target && !sv.addr.empty()) t.hints.push_back(sv.addr);
+        for (auto& f : g_found)
+            if (f.hostId == target) t.hints.push_back(f.addr.Str());
+        std::lock_guard<std::mutex> lk(g_tsMu);
+        t.hints.insert(t.hints.end(), g_tsPeers.begin(), g_tsPeers.end());
+    }
     return t;
 }
 
@@ -3575,6 +3588,16 @@ int ClientMain(HINSTANCE inst) {
         g_disco.Start(g_identity, g_ini["device_name"], "", ClientCaps{}, cb);
         g_disco.Discover();
     }
+    std::thread([] {
+        for (;;) {
+            auto ips = TailscalePeerIps();
+            {
+                std::lock_guard<std::mutex> lk(g_tsMu);
+                g_tsPeers = std::move(ips);
+            }
+            Sleep(3 * 60 * 1000);
+        }
+    }).detach();
 
     // Optional: Flux.exe --connect <id|ip> [--password <pw>]
     int argc = 0;

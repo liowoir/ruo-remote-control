@@ -24,6 +24,9 @@ const char* FailReasonText(FailReason r) {
                "（單純執行端：第一次連線請在密碼欄輸入它畫面上的連接碼）";
     case FailReason::PairCodeWrong:
         return "連接碼不對、已過期，或不是這台電腦的：請看單純執行端畫面上目前的連接碼和 ID";
+    case FailReason::NotFoundNearby:
+        return "在區域網路、虛擬機網路和 Tailscale 上都找不到這個 ID（主機沒開，或在別的網路）。"
+               "要從外部網路用 ID 連線，需要在設定裡填連線伺服器；也可以直接輸入對方的 IP";
     case FailReason::DeviceKindOff:
         return "這台主機沒有開放這類裝置連線：請到主機的 RRC 設定頁，打開「允許其他電腦連線」或「允許手機/平板連線」";
     }
@@ -73,6 +76,16 @@ void ClientEndpoint::Discover() {
 #else
     for (auto& a : BroadcastAddrs(proto::kHostPort)) tr_.SendRaw(a, pkt, sizeof pkt);
 #endif
+}
+
+void ClientEndpoint::SearchNearby() {
+    uint8_t pkt[5] = {proto::PKT_DISCOVER};
+    memcpy(pkt + 1, proto::kMagic, 4);
+    Discover();
+    for (auto& h : target_.hints) {
+        Addr a;
+        if (ResolveAddr(h, proto::kHostPort, &a)) tr_.SendRaw(a, pkt, sizeof pkt);
+    }
 }
 
 void ClientEndpoint::Connect(const ConnectTarget& t) {
@@ -357,6 +370,17 @@ void ClientEndpoint::OnPeer(const Path& from, const uint8_t* p, size_t n) {
         if (r.left()) h.version = r.Str8();  // optional (0.6.6+)
         if (r.left()) h.kind = r.U8();       // optional (0.9.31+)
         h.addr = Addr{from.addr.ip, port};
+        if (localSearch_ && (state_ == ClientState::Contacting || state_ == ClientState::Punching) &&
+            !target_.hostId.empty() && h.hostId == target_.hostId &&
+            (!target_.hasPinnedKey || !memcmp(h.identity, target_.pinnedKey, 32))) {
+            // Found it on a nearby network: go straight there (the handshake still proves who it is).
+            localSearch_ = false;
+            path_ = Path::Direct(h.addr);
+            FLOG("host %s found nearby at %s", h.hostId.c_str(), h.addr.Str().c_str());
+            phaseStartUs_ = NowUs();
+            lastSendUs_ = 0;
+            SetState(ClientState::Handshaking);
+        }
         if (cb_.onDiscovered) cb_.onDiscovered(h);
         break;
     }
@@ -455,11 +479,13 @@ void ClientEndpoint::Run() {
                 path_ = Path::Direct(a);
                 FLOG("connecting directly to %s", a.Str().c_str());
                 SetState(ClientState::Handshaking);
-            } else if (!tr_.HasServer()) {
-                SetState(ClientState::Failed, FailReason::ServerUnreachable);
-                continue;
             } else {
-                FLOG("asking the server for host %s", target_.hostId.c_str());
+                // Ask every nearby network first (LAN, virtual-machine switches, Tailscale peers); a server, when one
+                // is set, is asked at the same time and whichever answers first wins.
+                localSearch_ = true;
+                lastSearchUs_ = 0;
+                if (tr_.HasServer()) FLOG("looking for host %s nearby and via the server", target_.hostId.c_str());
+                else FLOG("looking for host %s on the nearby networks (no server set)", target_.hostId.c_str());
                 SetState(ClientState::Contacting);
             }
         }
@@ -467,6 +493,17 @@ void ClientEndpoint::Run() {
         uint64_t age = now - phaseStartUs_;
         switch (state_.load()) {
         case ClientState::Contacting:
+            if (localSearch_ && now - lastSearchUs_ > 500000) {
+                SearchNearby();
+                lastSearchUs_ = now;
+            }
+            if (!tr_.HasServer()) {
+                if (age > 2500000) {
+                    localSearch_ = false;
+                    SetState(ClientState::Failed, FailReason::NotFoundNearby);
+                }
+                break;
+            }
             if (now - lastSendUs_ > 1000000) {
                 std::string local;
                 for (auto& a : LocalAddrs(tr_.Port())) local += (local.empty() ? "" : ",") + a.Str();
