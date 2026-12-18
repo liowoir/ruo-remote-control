@@ -55,7 +55,7 @@ void SetAutostart(bool on) {
     HKEY k;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k)) return;
     if (on) {
-        std::wstring exe = InstallDir() + L"\\RRC.exe";
+        std::wstring exe = InstallDir() + L"\\" + std::wstring(kExeName);
         if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) exe = SelfPath();
         std::wstring cmd = L"\"" + exe + L"\" --tray";
         RegSetValueExW(k, L"RRC", 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
@@ -66,7 +66,7 @@ void SetAutostart(bool on) {
 }
 
 bool IsInstalled() {
-    return GetFileAttributesW((InstallDir() + L"\\RRC.exe").c_str()) != INVALID_FILE_ATTRIBUTES &&
+    return GetFileAttributesW((InstallDir() + L"\\" + std::wstring(kExeName)).c_str()) != INVALID_FILE_ATTRIBUTES &&
            Run(L"schtasks.exe /query /tn \"RRC Host\"") == 0;
 }
 
@@ -124,8 +124,8 @@ static void RemoveOldBatInstall() {
 int InstallMain(bool uninstall) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     win::InitLogging(uninstall ? "uninstall" : "install", false);
-    std::wstring dir = InstallDir(), exe = dir + L"\\RRC.exe", self = SelfPath();
-    std::wstring lnkName = L"\\Ruo Remote Control.lnk";
+    std::wstring dir = InstallDir(), exe = dir + L"\\" + std::wstring(kExeName), self = SelfPath();
+    std::wstring lnkName = kOwsBuild ? L"\\RRC 執行端.lnk" : L"\\Ruo Remote Control.lnk";
     StopEverything();
     if (uninstall) {
         flux::UninstallSecureInputService();
@@ -159,7 +159,8 @@ int InstallMain(bool uninstall) {
     bool l1 = Shortcut(Folder(FOLDERID_Desktop) + lnkName, exe);
     bool l2 = Shortcut(Folder(FOLDERID_Programs) + lnkName, exe);
     Run(L"schtasks.exe /run /tn \"RRC Host\"");
-    SetAutostart(true);  // the main window lives in the tray from logon (can be turned off in 設定)
+    if (!kOwsBuild) SetAutostart(true);  // the main window lives in the tray from logon (can be turned off in 設定)
+    else SetAutostart(false);            // a one-way PC has no tray window: the logon task alone shares it
     FLOG("installed to %s: firewall %s, logon task %s, shortcuts %s/%s", win::Utf8(dir).c_str(), fw == 0 ? "ok" : "FAILED",
          task == 0 ? "ok" : "FAILED", l1 ? "ok" : "FAILED", l2 ? "ok" : "FAILED");
     return task == 0 ? 0 : 1;

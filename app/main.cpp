@@ -8,13 +8,14 @@
 #include "../win/winutil.h"
 #include "../win/ghupdate.h"
 #include "../win/googleauth.h"
+#include "../win/trustsync.h"
 #include "../host/secureinput.h"
 #include "../core/crypto.h"
 #include "../core/platform.h"
 #include <shellapi.h>
 #include <cwchar>
 
-const char* kFluxVersion = "0.9.50";
+const char* kFluxVersion = "0.9.51";
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     int argc = 0;
@@ -32,12 +33,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!wcscmp(argv[i], L"--google-test")) role = 9;
         if (!wcscmp(argv[i], L"--secure-input-svc")) role = 10;
         if (!wcscmp(argv[i], L"--secure-input-helper")) role = 11;
+        if (!wcscmp(argv[i], L"--trust-init")) role = 12;
+        if (!wcscmp(argv[i], L"--forge-test") && i + 1 < argc) role = 13;
     }
+#ifdef RRC_OWS
+    if (role != 1 && role != 2 && role != 3 && role != 10 && role != 11) role = 0;  // a one-way PC has no tools
+    OwsFreshIdentity();
+#endif
     int rc;
     switch (role) {
     case 1: rc = HostMain(argc, argv); break;
     case 2: rc = InstallMain(false); break;
     case 3: rc = InstallMain(true); break;
+#ifndef RRC_OWS
     case 4: {
         int at = 1;
         while (wcscmp(argv[at], L"--probe")) at++;
@@ -46,9 +54,51 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     case 5: rc = SysmonTestMain(); break;
     case 7: rc = ProbeInputMain(argv[argc - 1]); break;
+#endif
     case 10: rc = flux::RunSecureInputServiceMain(); break;
     case 11: rc = flux::RunSecureInputHelperMain(); break;
+#ifndef RRC_OWS
     case 6: rc = ResmonShotMain(argv[argc - 1]); break;
+    case 13: {  // --forge-test <ip>: what a tampered one-way PC could do -- put a fresh key into the account's Drive
+                //   device list (no certificate) and try to connect. A host with signed control must refuse it.
+        flux::win::InitLogging("forge-test", false);
+        flux::NetInit();
+        uint8_t seed[32];
+        flux::RandomBytes(seed, 32);
+        auto id = flux::Identity::FromSeed(seed);
+        std::string pk = flux::Hex(id.pk, 32);
+        std::wstring err;
+        if (!flux::gauth::RegisterDevice(pk, "forge-test", &err)) {
+            FLOG("forge-test: could not register the fake key: %s", flux::win::Utf8(err).c_str());
+            rc = 1;
+            break;
+        }
+        FLOG("forge-test: fake key %s... registered in Drive; connecting", pk.substr(0, 8).c_str());
+        SetEnvironmentVariableA("RRC_PROBE_SEED", flux::Hex(seed, 32).c_str());
+        int prc = ProbeMain(argv[argc - 1], 6);
+        SetEnvironmentVariableA("RRC_PROBE_SEED", nullptr);
+        bool removed = flux::gauth::RemoveDevice(pk, &err);
+        FLOG("forge-test: probe %s; fake key removed from Drive: %s", prc == 0 ? "CONNECTED (BAD)" : "refused (good)", removed ? "yes" : "NO");
+        rc = prc == 0 ? 1 : 0;
+        break;
+    }
+    case 12: {  // --trust-init: one-time creation of the account root on the owner's main PC (core/trust.h)
+        flux::win::InitLogging("trust-init", false);
+        flux::NetInit();
+        flux::win::Ini ini = flux::win::LoadIni(flux::win::AppDataDir() + L"\\client.ini");
+        uint8_t seed[32];
+        std::string report;
+        if (!flux::gauth::SignedIn().ok() || !flux::FromHex(ini["identity"], seed, 32)) {
+            FLOG("trust-init: this PC must be signed in to Google and have a device key");
+            rc = 1;
+            break;
+        }
+        auto dev = flux::Identity::FromSeed(seed);
+        bool ok = flux::trustsync::InitRoot(dev, &report);
+        FLOG("trust-init: %s\n%s", ok ? "OK" : "FAILED", report.c_str());
+        rc = ok ? 0 : 1;
+        break;
+    }
     case 9: {  // --google-test [signin]: sign in (if needed), exercise the Drive device list, register this PC
         flux::NetInit();
         bool doSignin = false;
@@ -100,7 +150,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         rc = ok ? 0 : 1;
         break;
     }
+#endif
+#ifdef RRC_OWS
+    default: rc = OwsMain(inst); break;
+#else
     default: rc = ClientMain(inst); break;
+#endif
     }
     flux::win::FlushLogs();
     LocalFree(argv);

@@ -3,6 +3,8 @@
 #include "../win/winutil.h"
 #include "../win/sysmon.h"
 #include "../win/googleauth.h"
+#include "../win/trustsync.h"
+#include "../win/ghupdate.h"
 #include "../core/sysstats.h"
 #include "capture.h"
 #include "audio_capture.h"
@@ -339,6 +341,26 @@ static void PublishSelf(uint64_t now, uint64_t* lastMs, std::string* lastKey, ui
     }
 }
 
+// Signed control: sync certificates; a one-way PC keeps asking to be approved until it is.
+static void TrustTick(uint64_t now) {
+    static uint64_t lastReqMs = 0, lastErrLog = 0;
+    std::wstring err;
+    if (!trustsync::Refresh(&err)) {
+        if (now - lastErrLog > 600000) {
+            lastErrLog = now;
+            FWARN("trust: %s", win::Utf8(err).c_str());
+        }
+        return;
+    }
+    if (kOwsBuild && trustsync::Pinned() && !trustsync::Valid(g_set.cfg.identity.pk, trust::ROLE_OWS_HOST) &&
+        (lastReqMs == 0 || now - lastReqMs > 600000)) {
+        lastReqMs = now;
+        static const uint8_t zero[32]{};
+        std::string code = trustsync::Request(trustsync::KIND_OWS, g_set.cfg.identity.pk, zero, g_set.cfg.name, &err);
+        if (!code.empty()) FLOG("trust: waiting for approval as a one-way PC (code %s)", code.c_str());
+    }
+}
+
 static void RegistryThread() {
     LoadRegistryCache();
     uint64_t last = 0;
@@ -355,6 +377,8 @@ static void RegistryThread() {
         if (!(g_regRefresh.exchange(false) || now - last > 60000)) continue;
         last = now;
         if (!gauth::Configured() || !gauth::SignedIn().ok()) continue;
+        TrustTick(now);
+        if (kOwsBuild) continue;  // a one-way PC never uses the plain Drive list
         std::vector<gauth::DeviceEntry> devs;
         std::wstring err;
         if (!gauth::ListDevices(&devs, &err)) {
@@ -428,7 +452,8 @@ static void ApplyAccessPolicy() {
         FLOG("access: %s", owned ? "locked to the owner's Google account (no LAN trust, no password logins)"
                                  : "no owner account yet: LAN trust / password logins as configured");
     }
-    g_host.SetAccessPolicy(ini["lan_trust"] == "1" && !owned, !owned);
+    if (kOwsBuild) g_host.SetAccessPolicy(false, false);  // one-way: never LAN trust or passwords, only signed controllers
+    else g_host.SetAccessPolicy(ini["lan_trust"] == "1" && !owned, !owned);
     {
         const std::string& gp = ini["gpu_priority"];  // takes effect the next time capture starts (a client connects)
         g_gpuPriorityMode = gp == "normal" ? 0 : gp == "high" ? 1 : 2;
@@ -1371,8 +1396,10 @@ static bool LooksLikeFlux(const std::wstring& path) {
     if (!GetFileVersionInfoW(path.c_str(), 0, size, buf.data())) return false;
     wchar_t* product = nullptr;
     UINT len = 0;
-    return VerQueryValueW(buf.data(), L"\\StringFileInfo\\040404b0\\ProductName", (void**)&product, &len) && product &&
-           (wcscmp(product, L"RRC") == 0 || wcscmp(product, L"Flux") == 0);
+    if (!VerQueryValueW(buf.data(), L"\\StringFileInfo\\040404b0\\ProductName", (void**)&product, &len) || !product) return false;
+    // A one-way PC only ever takes the one-way build, and a full PC never turns into one by a push.
+    if (kOwsBuild) return wcscmp(product, L"RRC_ows") == 0;
+    return wcscmp(product, L"RRC") == 0 || wcscmp(product, L"Flux") == 0;
 }
 
 // A client pushed a new Flux.exe: swap it in (a running exe can be renamed, not overwritten) and restart.
@@ -1543,6 +1570,29 @@ static void StartWeb() {
         g_webKbps = kbps;
         RecomputeTargetKbps();
     };
+    h.browser = [](const std::string& token, const std::string& user, std::string* code) -> int {
+        if (!trustsync::Active()) return kOwsBuild ? 7 : 0;  // a one-way PC takes nobody before it is approved itself
+        uint8_t subj[32];
+        trustsync::WebSubject(token, g_set.cfg.identity.pk, subj);
+        if (token.size() >= 32 && trustsync::Valid(subj, trust::ROLE_WEB)) return 0;
+        if (token.size() < 32) return 7;  // an old cached page: no token, nothing to approve
+        // Ask the owner's controllers to approve this browser (at most once per 10 minutes per browser).
+        static std::mutex mu;
+        static std::map<std::string, std::pair<uint64_t, std::string>> asked;
+        std::lock_guard<std::mutex> lk(mu);
+        auto& a = asked[token];
+        uint64_t now = NowMs();
+        if (a.second.empty() || now - a.first > 600000) {
+            std::wstring err;
+            std::string c = trustsync::Request(trustsync::KIND_WEB, subj, g_set.cfg.identity.pk, "網頁 · " + user + " → " + g_set.cfg.name, &err);
+            if (c.empty()) FWARN("web: could not ask for approval: %s", win::Utf8(err).c_str());
+            else a = {now, c};
+        }
+        *code = a.second;
+        g_regRefresh = true;  // pick up the certificate soon after it is approved
+        return 7;
+    };
+    h.oneWay = kOwsBuild;
     if (!g_web.Start(port, h)) return;
     FLOG("web: listening on 127.0.0.1:%u (published to the tailnet with `tailscale serve`, https port %u)", port, httpsPort);
     std::thread([port, httpsPort] {
@@ -1636,10 +1686,23 @@ int HostMain(int argc, wchar_t** argv) {
     HostEndpoint::Callbacks cb;
     cb.isTrusted = [](const uint8_t pk[32]) {
         std::string hex = Hex(pk, 32);
-        {
+        if (!trustsync::Active()) {  // (under signed control a password / LAN pairing proves nothing on its own)
             std::lock_guard<std::mutex> lk(g_trustMu);
             if (g_trusted.count(hex)) return true;
         }
+        if (trustsync::Active()) {
+            // Signed control: only a device with a valid controller certificate (chain to the pinned account root).
+            // Being listed in the account's Drive proves nothing -- a one-way PC can write there too.
+            if (trustsync::Valid(pk, trust::ROLE_CONTROLLER)) return true;
+            uint64_t now = NowMs();
+            if (now - g_regAskedMs > 3000) {
+                g_regAskedMs = now;
+                g_regRefresh = true;
+            }
+            FWARN("access: device %s... has no controller certificate -- refused", hex.substr(0, 8).c_str());
+            return false;
+        }
+        if (kOwsBuild) return false;  // a one-way PC that is not approved yet accepts nobody
         if (g_owned) {
             {
                 std::lock_guard<std::mutex> lk(g_regMu);
@@ -1717,6 +1780,31 @@ int HostMain(int argc, wchar_t** argv) {
     std::thread audio(AudioThread);
     std::thread watch(StallWatch);
     std::thread registry(RegistryThread);
+    if (kOwsBuild) {
+        // A one-way PC has no launcher to update it and refuses pushed full builds: it fetches RRC_ows.exe itself.
+        std::thread([] {
+            uint64_t next = NowMs() + 120000;
+            while (g_running) {
+                SleepUs(1000000);
+                if (NowMs() < next) continue;
+                next = NowMs() + 6ull * 3600 * 1000;
+                win::gh::Release rel;
+                std::wstring err;
+                if (!win::gh::Latest(win::gh::LoadToken(), &rel, &err, "RRC_ows.exe")) {
+                    FWARN("update check: %s", win::Utf8(err).c_str());
+                    continue;
+                }
+                if (!win::VersionNewer(rel.version, kFluxVersion)) continue;
+                std::wstring path = win::ExeDir() + L"\\RRC.update.exe";
+                if (!win::gh::Download(win::gh::LoadToken(), rel, path, &err)) {
+                    FWARN("update download: %s", win::Utf8(err).c_str());
+                    continue;
+                }
+                FLOG("update: RRC_ows %s downloaded, installing", rel.version.c_str());
+                ApplyUpdate(0, path);
+            }
+        }).detach();
+    }
     g_clip->RunMessageLoop(g_running);  // clipboard listener needs a window + message loop on this thread
     stream.join();
     audio.join();

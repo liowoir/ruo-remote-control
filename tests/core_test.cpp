@@ -4,6 +4,7 @@
 #include "../core/fec.h"
 #include "../core/host.h"
 #include "../core/transfer.h"
+#include "../core/trust.h"
 #include <atomic>
 #include <cstdio>
 #include <random>
@@ -51,6 +52,77 @@ static void TestFec() {
         CHECK(ok, "reconstruct k=%d m=%d", k, m);
         for (int i = 0; i < k && ok; i++) CHECK(shards[i] == orig[i], "shard %d differs (k=%d m=%d)", i, k, m);
     }
+}
+
+// Signed control: a device listed nowhere but holding a forged / self-issued certificate must not count.
+static void TestTrust() {
+    using namespace flux::trust;
+    Identity root = Identity::Generate(), ctl = Identity::Generate(), ows = Identity::Generate(), newPc = Identity::Generate();
+    auto make = [](const Identity& issuer, const uint8_t* subject, uint8_t role, const char* name) {
+        Cert c;
+        memcpy(c.subject, subject, 32);
+        c.role = role;
+        memcpy(c.issuer, issuer.pk, 32);
+        c.issued = 1000;
+        c.name = name;
+        auto m = c.Signed();
+        issuer.Sign(m.data(), m.size(), c.sig);
+        return c;
+    };
+    Store st;
+    st.SetRoot(root.pk);
+    st.Add(make(root, ctl.pk, ROLE_CONTROLLER, "main"));
+    st.Add(make(root, ows.pk, ROLE_OWS_HOST, "oneway"));
+    CHECK(st.Valid(ctl.pk, ROLE_CONTROLLER), "root-issued controller");
+    CHECK(st.Valid(ows.pk, ROLE_OWS_HOST), "one-way host");
+    CHECK(!st.Valid(ows.pk, ROLE_CONTROLLER), "one-way host counted as controller");
+    // The one-way PC certifies itself, and a key of its own, as controllers: both worthless.
+    Identity fake = Identity::Generate();
+    st.Add(make(ows, ows.pk, ROLE_CONTROLLER, "self"));
+    st.Add(make(ows, fake.pk, ROLE_CONTROLLER, "minion"));
+    st.Add(make(fake, ows.pk, ROLE_CONTROLLER, "loop"));
+    CHECK(!st.Valid(ows.pk, ROLE_CONTROLLER) && !st.Valid(fake.pk, ROLE_CONTROLLER), "self-issued controller accepted");
+    // A forged signature never enters the store.
+    Cert bad = make(root, fake.pk, ROLE_CONTROLLER, "forged");
+    bad.sig[5] ^= 1;
+    CHECK(!st.Add(bad) && !st.Valid(fake.pk, ROLE_CONTROLLER), "forged root signature accepted");
+    // A real controller approves a new PC (chain), round trip through the text cache.
+    st.Add(make(ctl, newPc.pk, ROLE_CONTROLLER, "new"));
+    Store st2;
+    st2.SetRoot(root.pk);
+    st2.Load(st.Save());
+    CHECK(st2.Valid(newPc.pk, ROLE_CONTROLLER), "approved by a controller (after reload)");
+    CHECK(!st2.Valid(fake.pk, ROLE_CONTROLLER), "reload let the minion in");
+    // Another root (what a one-way PC could announce in Drive) validates nothing here.
+    Store other;
+    Identity evil = Identity::Generate();
+    other.SetRoot(evil.pk);
+    other.Load(st.Save());
+    CHECK(!other.Valid(ctl.pk, ROLE_CONTROLLER), "wrong root accepted");
+    // Revocation by a controller removes the new PC; one issued by the one-way PC does nothing.
+    Revoke rvOws;
+    memcpy(rvOws.subject, ctl.pk, 32);
+    rvOws.role = ROLE_CONTROLLER;
+    memcpy(rvOws.issuer, ows.pk, 32);
+    auto m1 = rvOws.Signed();
+    ows.Sign(m1.data(), m1.size(), rvOws.sig);
+    st2.AddRevoke(rvOws);
+    CHECK(st2.Valid(ctl.pk, ROLE_CONTROLLER), "one-way PC revoked a controller");
+    Revoke rv;
+    memcpy(rv.subject, newPc.pk, 32);
+    rv.role = ROLE_CONTROLLER;
+    memcpy(rv.issuer, ctl.pk, 32);
+    auto m2 = rv.Signed();
+    ctl.Sign(m2.data(), m2.size(), rv.sig);
+    CHECK(st2.AddRevoke(rv) && !st2.Valid(newPc.pk, ROLE_CONTROLLER), "revocation ignored");
+    // Encode / decode and the approval code.
+    Cert back;
+    Cert orig = make(root, ctl.pk, ROLE_FULL_HOST, "中文名稱");
+    CHECK(Cert::Decode(orig.Encode(), &back) && back.name == orig.name && !memcmp(back.sig, orig.sig, 64), "cert round trip");
+    uint8_t z[32]{};
+    std::string c1 = ApprovalCode(1, ctl.pk, z, root.pk), c2 = ApprovalCode(1, ctl.pk, z, evil.pk);
+    CHECK(c1.size() == 7 && c1 != c2, "approval code binds the root (%s / %s)", c1.c_str(), c2.c_str());
+    printf("trust ok\n");
 }
 
 static void TestSeal() {
@@ -501,6 +573,7 @@ int main() {
     });
     TestFec();
     TestSeal();
+    TestTrust();
     TestVideoLoss();
     TestSession();
     TestAccount();

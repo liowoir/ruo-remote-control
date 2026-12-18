@@ -25,6 +25,9 @@ using namespace flux;
 static Identity PersistentIdentity() {
     win::Ini ini = win::LoadIni(win::AppDataDir() + L"\\client.ini");
     uint8_t seed[32];
+    char env[80];
+    // --forge-test: a throw-away identity that only sits in the account's Drive list (no certificate)
+    if (GetEnvironmentVariableA("RRC_PROBE_SEED", env, sizeof env) && FromHex(env, seed, 32)) return Identity::FromSeed(seed);
     if (!FromHex(ini["identity"], seed, 32)) RandomBytes(seed, 32);
     return Identity::FromSeed(seed);
 }

@@ -8,6 +8,7 @@
 #include <jni.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <algorithm>
 
 using namespace flux;
 
@@ -498,3 +499,76 @@ JFN(jdoubleArray, stats)(JNIEnv* e, jclass) {
 }
 
 JFN(jstring, path)(JNIEnv* e, jclass) { return JStr(e, g_client ? g_client->GetStats().path : std::string()); }
+
+// ---------------------------------------------------------------- signed control (core/trust.h)
+#include "trust.h"
+
+static trust::Store TrustStoreOf(JNIEnv* e, jstring rootHex, jobjectArray certs, jobjectArray revokes) {
+    trust::Store st;
+    uint8_t r[32];
+    if (rootHex && FromHex(CStr(e, rootHex), r, 32)) st.SetRoot(r);
+    std::string text;
+    for (int i = 0; certs && i < e->GetArrayLength(certs); i++) {
+        auto s = (jstring)e->GetObjectArrayElement(certs, i);
+        text += "c " + CStr(e, s) + "\n";
+        e->DeleteLocalRef(s);
+    }
+    for (int i = 0; revokes && i < e->GetArrayLength(revokes); i++) {
+        auto s = (jstring)e->GetObjectArrayElement(revokes, i);
+        text += "v " + CStr(e, s) + "\n";
+        e->DeleteLocalRef(s);
+    }
+    st.Load(text);  // verifies every signature
+    return st;
+}
+
+// Is `subjectHex` validly certified for `role` under the pinned root?
+JFN(jboolean, trustValid)(JNIEnv* e, jclass, jstring rootHex, jobjectArray certs, jobjectArray revokes, jstring subjectHex, jint role) {
+    trust::Store st = TrustStoreOf(e, rootHex, certs, revokes);
+    return st.ValidHex(CStr(e, subjectHex), (uint8_t)role) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Every subject validly certified for `role` (e.g. the controllers a phone in controlled mode accepts).
+JFN(jobjectArray, trustSubjects)(JNIEnv* e, jclass, jstring rootHex, jobjectArray certs, jobjectArray revokes, jint role) {
+    trust::Store st = TrustStoreOf(e, rootHex, certs, revokes);
+    std::vector<std::string> out;
+    for (auto& c : st.All())
+        if (c.role == role && st.Valid(c.subject, c.role)) {
+            std::string h = Hex(c.subject, 32);
+            if (std::find(out.begin(), out.end(), h) == out.end()) out.push_back(h);
+        }
+    jobjectArray a = e->NewObjectArray((jsize)out.size(), e->FindClass("java/lang/String"), nullptr);
+    for (size_t i = 0; i < out.size(); i++) {
+        jstring s = e->NewStringUTF(out[i].c_str());
+        e->SetObjectArrayElement(a, (jsize)i, s);
+        e->DeleteLocalRef(s);
+    }
+    return a;
+}
+
+// A root announcement: {root hex, signer hex} if its signature is valid, else null.
+JFN(jobjectArray, trustRootNote)(JNIEnv* e, jclass, jstring note) {
+    trust::RootNote n;
+    if (!trust::RootNote::Decode(CStr(e, note), &n) || !n.Valid()) return nullptr;
+    jobjectArray a = e->NewObjectArray(2, e->FindClass("java/lang/String"), nullptr);
+    jstring r = e->NewStringUTF(Hex(n.root, 32).c_str()), s = e->NewStringUTF(Hex(n.signer, 32).c_str());
+    e->SetObjectArrayElement(a, 0, r);
+    e->SetObjectArrayElement(a, 1, s);
+    return a;
+}
+
+JFN(jstring, trustCode)(JNIEnv* e, jclass, jint kind, jstring subjectHex, jstring hostHex, jstring rootHex) {
+    uint8_t s[32]{}, h[32]{}, r[32]{};
+    FromHex(CStr(e, subjectHex), s, 32);
+    FromHex(CStr(e, hostHex), h, 32);
+    FromHex(CStr(e, rootHex), r, 32);
+    return e->NewStringUTF(trust::ApprovalCode((uint8_t)kind, s, h, r).c_str());
+}
+
+// Hash("rrc-owner-v1" + Google sub): which account a build's compiled-in trust root belongs to.
+JFN(jstring, trustOwnerHash)(JNIEnv* e, jclass, jstring sub) {
+    std::string m = "rrc-owner-v1" + CStr(e, sub);
+    uint8_t h[32];
+    Hash(m.data(), m.size(), h, 32);
+    return e->NewStringUTF(Hex(h, 32).c_str());
+}

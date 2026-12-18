@@ -5,6 +5,7 @@
 #include "../win/darkui.h"
 #include "../win/ghupdate.h"
 #include "../win/googleauth.h"
+#include "../win/trustsync.h"
 #include "../win/sysmon.h"
 #include "../win/winutil.h"
 #include "../core/sysstats.h"
@@ -27,7 +28,15 @@
 
 using namespace flux;
 
+void TrustUiStart(HINSTANCE inst, const flux::Identity& device, const std::wstring& hostIniPath);  // trust_ui.cpp
+std::wstring TrustUiStatus();
+
 namespace {
+
+// Hosts that may push files / updates to us: approved FULL computers (signed control), or anyone while the account
+// does not use signed control yet. A one-way computer is never in here. Filled when a connection's host key is verified.
+std::mutex g_pushOkMu;
+std::set<uint32_t> g_pushOk;
 
 enum : UINT {
     WM_FLUX_STATE = WM_APP + 10,  // launcher: wParam session, lParam state | reason << 8
@@ -1744,6 +1753,13 @@ Session* CreateSession(const ConnectTarget& t, const std::string& name, bool tra
         PostMessageW(g_launcher, WM_FLUX_STATE, sid, (LPARAM)((int)st | ((int)r << 8)));
     };
     cb.onHostKey = [sid](const uint8_t k[32]) {
+        bool ok = !trustsync::Active() || trustsync::Valid(k, trust::ROLE_FULL_HOST);
+        {
+            std::lock_guard<std::mutex> lk(g_pushOkMu);
+            if (ok) g_pushOk.insert(sid);
+            else g_pushOk.erase(sid);
+        }
+        if (!ok) FLOG("session %u: host is not an approved full computer -- its pushes / updates are refused", sid);
         auto* a = new std::array<uint8_t, 32>;
         memcpy(a->data(), k, 32);
         PostMessageW(g_launcher, WM_FLUX_HOSTKEY, sid, (LPARAM)a);
@@ -2241,7 +2257,12 @@ LRESULT CALLBACK LauncherProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_FLUX_SELFUPDATE: {
         std::unique_ptr<std::wstring> p((std::wstring*)lp);
-        if (wp == g_updateFrom && g_updateFrom) InstallSelfUpdate(*p);
+        bool fromFull;
+        {
+            std::lock_guard<std::mutex> lk(g_pushOkMu);
+            fromFull = g_pushOk.count((uint32_t)wp) != 0;
+        }
+        if (wp == g_updateFrom && g_updateFrom && fromFull) InstallSelfUpdate(*p);
         else DeleteFileW(p->c_str());  // nobody asked for it
         return 0;
     }
@@ -2925,6 +2946,7 @@ void CreateLauncher() {
         AddLauncherTray();
         SetTimer(g_launcher, 13, 60000, nullptr);  // GitHub update check
         RegisterThisDevice();                      // (no-op unless signed in to Google)
+        TrustUiStart(g_inst, g_identity, HostIniPath());  // signed control: approvals, this PC's own request
     }
     if (!g_uiTest.empty()) HideForTest(g_launcher);
     else if (helper) ShowWindow(g_launcher, SW_SHOWMINNOACTIVE);  // helpers stay out of the way
@@ -2963,7 +2985,9 @@ std::wstring GoogleStatusText() {
     if (owner.empty()) return L"尚未綁定：這台目前仍可被區網裝置連入。請登入 Google 來鎖定。";
     std::wstring who = email.empty() ? std::wstring(L"（已綁定）") : win::Wide(email);
     gauth::Account acc = gauth::SignedIn();
-    if (acc.ok() && acc.sub == owner) return L"已登入 " + who + L"：這台只接受這個帳號，第一次連其他電腦也用它證明身分";
+    std::wstring trust = TrustUiStatus();
+    if (acc.ok() && acc.sub == owner)
+        return trust.empty() ? L"已登入 " + who + L"：這台只接受這個帳號，第一次連其他電腦也用它證明身分" : L"已登入 " + who + L"\n" + trust;
     return L"擁有者是 " + who + L"，但這台目前沒有登入；連到其他電腦前請重新登入";
 }
 
@@ -3477,6 +3501,10 @@ int ClientMain(HINSTANCE inst) {
     g_clip->SetDirections(g_set.clipSend, g_set.clipRecv);
     g_clip->StartThread();
     // 檢查更新: the RRC.exe we asked a newer PC for arrives here (only accepted from the session that asked).
+    g_clip->SetPushFilter([](uint32_t peer) {
+        std::lock_guard<std::mutex> lk(g_pushOkMu);
+        return g_pushOk.count(peer) != 0;
+    });
     g_clip->SetUpdateHandler([](uint32_t peer, const std::wstring& path) {
         PostMessageW(g_launcher, WM_FLUX_SELFUPDATE, peer, (LPARAM) new std::wstring(path));
     });

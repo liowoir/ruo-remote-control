@@ -8,11 +8,11 @@ BEGIN
   BEGIN
     BLOCK "040404b0"
     BEGIN
-      VALUE "FileDescription", "Ruo Remote Control"
-      VALUE "ProductName", "RRC"
+      VALUE "FileDescription", "@RRC_DESC@"
+      VALUE "ProductName", "@RRC_PRODUCT@"
       VALUE "FileVersion", "@RRC_VER@"
       VALUE "ProductVersion", "@RRC_VER@"
-      VALUE "OriginalFilename", "RRC.exe"
+      VALUE "OriginalFilename", "@RRC_PRODUCT@.exe"
     END
   END
   BLOCK "VarFileInfo"

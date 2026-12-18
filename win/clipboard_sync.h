@@ -33,6 +33,8 @@ public:
     // Remote update: send our Flux.exe to a peer / accept one (handler gets the downloaded file).
     void PushUpdate(uint32_t peer, const std::wstring& exePath);
     void SetUpdateHandler(std::function<void(uint32_t peer, const std::wstring& newExe)> fn) { updateFn_ = std::move(fn); }
+    // Who may PUSH to us (files arriving unasked, update offers). Unset = everyone. Pulling (paste) is not affected.
+    void SetPushFilter(std::function<bool(uint32_t peer)> fn) { pushFilter_ = std::move(fn); }
     void SetEnabled(bool on) { enabled_ = on; }
     void SetPutReceivedOnClipboard(bool on) { receivedToClipboard_ = on; }
     // Clipboard direction: send = our copies go to peers, recv = peers' copies land on our clipboard.
@@ -53,6 +55,7 @@ private:
     void ReceivePush(uint32_t peer, uint32_t clipId, std::vector<RemoteFile> files);
     void ReceiveUpdate(uint32_t peer, uint32_t clipId, RemoteFile exe);
     std::function<void(uint32_t peer, const std::wstring& newExe)> updateFn_;
+    std::function<bool(uint32_t peer)> pushFilter_;
     std::function<void(uint32_t peer, const std::vector<std::wstring>& items)> receivedFn_;
     struct PushInfo { uint32_t peer; uint64_t total; bool done; };
     std::map<uint32_t, PushInfo> pushes_;

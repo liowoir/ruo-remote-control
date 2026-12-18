@@ -170,8 +170,8 @@ public final class HostService extends Service {
             seedHex = Hex.of(s);
             app.prefs.edit().putString("host_seed", seedHex).apply();
         }
-        List<String> trusted = new ArrayList<>();
-        GoogleAuth.listDevices(this, trusted);
+        List<String> trusted = trustedControllers();
+        if (trusted == null) trusted = new ArrayList<>();
         trustFetchMs = SystemClock.uptimeMillis();
         boolean ok = Native.hostStart(Hex.parse(seedHex), name, id, app.prefs.getString("server", ""), BuildConfig.VERSION_NAME, trusted.toArray(new String[0]));
         if (!ok) {
@@ -380,15 +380,27 @@ public final class HostService extends Service {
         Native.hostControl(connId, bytes(b));
     }
 
+    /** Who may control this phone: signed controllers once the account root is pinned, else (old accounts) the
+     *  account's device list. Network: call off the UI thread. Returns null on a network error. */
+    private List<String> trustedControllers() {
+        Flux app = Flux.get();
+        Trust.refresh(this, Hex.of(app.devicePublicKey()), app.deviceName());
+        List<String> t = new ArrayList<>();
+        if (Trust.pinned(this)) {
+            for (String s : Trust.controllers(this)) t.add(s);
+            return t;
+        }
+        return GoogleAuth.listDevices(this, t) == null ? t : null;
+    }
+
     private void refreshTrust() {
         long now = SystemClock.uptimeMillis();
         if (fetchingTrust || now - trustFetchMs < 3000) return;
         fetchingTrust = true;
         trustFetchMs = now;
         new Thread(() -> {
-            List<String> t = new ArrayList<>();
-            String err = GoogleAuth.listDevices(this, t);
-            if (err == null) Native.hostSetTrusted(t.toArray(new String[0]));
+            List<String> t = trustedControllers();
+            if (t != null) Native.hostSetTrusted(t.toArray(new String[0]));
             fetchingTrust = false;
         }, "rrc-trust").start();
     }

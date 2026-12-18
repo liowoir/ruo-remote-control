@@ -8,6 +8,19 @@
 
 extern const char* kFluxVersion;
 
+// RRC_ows.exe (one-way: may only be controlled) is the same sources built with RRC_OWS.
+#ifdef RRC_OWS
+constexpr bool kOwsBuild = true;
+constexpr const wchar_t* kExeName = L"RRC_ows.exe";
+int OwsMain(HINSTANCE inst);                 // ows_app.cpp: status window (install, Google sign-in, approval code)
+// First run of RRC_ows on a PC: forget every key a full RRC may have left in %APPDATA%\RRC (its device key could
+// otherwise still be a certified controller, its host key a certified full computer) and start with a new identity.
+void OwsFreshIdentity();
+#else
+constexpr bool kOwsBuild = false;
+constexpr const wchar_t* kExeName = L"RRC.exe";
+#endif
+
 int ClientMain(HINSTANCE inst);              // client_app.cpp: launcher + remote sessions
 #include <map>
 #include <string>

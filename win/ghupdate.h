@@ -15,7 +15,7 @@ struct Release {
 };
 
 // Newest release. On failure returns false and fills *err (Chinese, for the status line).
-bool Latest(const std::string& token, Release* out, std::wstring* err);
+bool Latest(const std::string& token, Release* out, std::wstring* err, const char* asset = "RRC.exe");
 // Downloads the release's RRC.exe to `path`.
 bool Download(const std::string& token, const Release& r, const std::wstring& path, std::wstring* err);
 

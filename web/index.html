@@ -279,7 +279,14 @@ function openSocket(){
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   ws = new WebSocket(proto + location.host + '/ws');
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => wsSend(1, te.encode(password));
+  ws.onopen = () => {
+    // A random token that identifies this browser: the computer's owner approves it once (signed control).
+    let tok = store.get('wtok', '');
+    if (!/^[0-9a-f]{64}$/.test(tok)){ const r = crypto.getRandomValues(new Uint8Array(32)); tok = Array.from(r, x => x.toString(16).padStart(2, '0')).join(''); store.set('wtok', tok); }
+    const t = te.encode(tok), p = te.encode(password), b = new Uint8Array(1 + t.length + p.length);
+    b[0] = t.length; b.set(t, 1); b.set(p, 1 + t.length);
+    wsSend(3, b);
+  };
   ws.onmessage = onWsMessage;
   ws.onclose = () => { if (authed) onDisconnected('連線中斷'); else if (wantOpen && !authed) onAuthFail(0, '無法連線'); };
   ws.onerror = () => {};
@@ -310,7 +317,15 @@ function onWsMessage(ev){
   if (!d.length) return;
   switch (d[0]){
     case 1: {  // login result
-      if (d[1] !== 1){ onAuthFail(d[2]); return; }
+      if (d[1] !== 1){
+        if (d[2] === 7){  // this browser waits for approval on one of the owner's trusted computers
+          const n = d.length >= 5 ? d[3] | (d[4] << 8) : 0, code = td.decode(d.subarray(5, 5 + n));
+          onAuthFail(7, '這個瀏覽器還沒被核准。請在你已信任的電腦上，對 RRC 跳出的視窗按「核准」。' + (code ? '確認碼：' + code + '（兩邊要相同）' : '請重新整理頁面再試。'));
+          if (code) setTimeout(() => { if (!authed && !wantOpen) openSocket(); }, 5000);  // keep asking until approved
+          return;
+        }
+        onAuthFail(d[2]); return;
+      }
       const dv = new DataView(d.buffer);
       myId = dv.getUint32(3, true);
       let p = 7; const str = () => { const n = dv.getUint16(p, true); p += 2; const s = td.decode(d.subarray(p, p + n)); p += n; return s; };

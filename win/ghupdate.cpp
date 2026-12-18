@@ -147,7 +147,7 @@ bool SaveToken(const std::string& token) {
     return ok;
 }
 
-bool Latest(const std::string& token, Release* out, std::wstring* err) {
+bool Latest(const std::string& token, Release* out, std::wstring* err, const char* asset) {
     Url u{true, kHost, kLatest, 443};
     std::string body;
     int st = Get(u, ApiHeaders(token, L"application/vnd.github+json"), &body, nullptr, nullptr);
@@ -167,11 +167,11 @@ bool Latest(const std::string& token, Release* out, std::wstring* err) {
         size_t at = 0;
         std::string url = JsonStr(body, "url", p, &at);
         if (url.empty()) break;
-        if (url.find("/releases/assets/") != std::string::npos && JsonStr(body, "name", at) == "RRC.exe") out->assetUrl = url;
+        if (url.find("/releases/assets/") != std::string::npos && JsonStr(body, "name", at) == asset) out->assetUrl = url;
         p = at + 1;
     }
     if (out->version.empty() || out->assetUrl.empty()) {
-        *err = L"GitHub 的最新版本裡沒有 RRC.exe";
+        *err = L"GitHub 的最新版本裡沒有 " + Wide(asset);
         return false;
     }
     return true;

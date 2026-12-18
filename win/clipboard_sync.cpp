@@ -321,6 +321,11 @@ void ClipboardSync::AddPeer(uint32_t peer) {
             },
             [this, peer](uint32_t clip, const std::vector<RemoteFile>& files, bool push) {
                 if (!enabled_) return;
+                if (push && pushFilter_ && !pushFilter_(peer)) {
+                    FWARN("refused files pushed by peer %u (not an approved full computer)", peer);
+                    if (status_) status_(L"已拒收：這台電腦（單純執行端）不能主動傳檔案過來");
+                    return;
+                }
                 if (push) {
                     std::thread([this, peer, clip, files] { ReceivePush(peer, clip, files); }).detach();
                 } else if (hwnd_ && allowRecv_) {
@@ -335,6 +340,10 @@ void ClipboardSync::AddPeer(uint32_t peer) {
             [this, peer](uint32_t clip, const RemoteFile& exe) {
                 if (!updateFn_) {
                     FWARN("peer %u offered an update, but remote updates are off here", peer);
+                    return;
+                }
+                if (pushFilter_ && !pushFilter_(peer)) {
+                    FWARN("refused an update offered by peer %u (not an approved full computer)", peer);
                     return;
                 }
                 std::thread([this, peer, clip, exe] { ReceiveUpdate(peer, clip, exe); }).detach();

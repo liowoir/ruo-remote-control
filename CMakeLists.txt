@@ -14,7 +14,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
 # Portable protocol core (also compiled by the Android NDK build).
 add_library(flux_core STATIC
   core/platform.cpp core/crypto.cpp core/fec.cpp core/stream.cpp core/video.cpp
-  core/transport.cpp core/connection.cpp core/host.cpp core/client.cpp core/transfer.cpp core/sysstats.cpp
+  core/transport.cpp core/connection.cpp core/host.cpp core/client.cpp core/transfer.cpp core/sysstats.cpp core/trust.cpp
   third_party/monocypher/monocypher.c)
 target_include_directories(flux_core PUBLIC core)
 if(WIN32)
@@ -22,7 +22,7 @@ if(WIN32)
 endif()
 
 if(WIN32)
-  add_library(flux_win STATIC win/winutil.cpp win/clipboard_sync.cpp win/darkui.cpp win/sysmon.cpp win/ghupdate.cpp win/googleauth.cpp)
+  add_library(flux_win STATIC win/winutil.cpp win/clipboard_sync.cpp win/darkui.cpp win/sysmon.cpp win/ghupdate.cpp win/googleauth.cpp win/trustsync.cpp)
   target_link_libraries(flux_win PUBLIC flux_core ole32 shell32 shlwapi uuid user32 dbghelp advapi32 dwmapi uxtheme comctl32 dxgi gdi32 version winhttp crypt32)
 endif()
 

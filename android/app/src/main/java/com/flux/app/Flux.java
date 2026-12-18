@@ -97,6 +97,7 @@ public class Flux extends Application {
         if (!force && acctFetchedMs != 0 && now - acctFetchedMs < 20000) return;
         acctFetching = true;
         new Thread(() -> {
+            Trust.refresh(this, Hex.of(devicePublicKey()), deviceName());  // signed control: certificates, own approval
             List<GoogleAuth.RemoteHost> out = new ArrayList<>();
             String err = GoogleAuth.listHosts(this, out);
             post(() -> {
@@ -257,7 +258,11 @@ public class Flux extends Application {
         });
     }
 
+    /** Identity of the computer we are connected to (verified by the handshake). */
+    private volatile String connectedHostKey = "";
+
     void nativeHostKey(byte[] key) {
+        connectedHostKey = Hex.of(key);
         post(() -> {
             String hex = Hex.of(key);
             Host found = null;
@@ -309,6 +314,11 @@ public class Flux extends Application {
 
     void nativeClipFiles(int clipId, String[] paths, long[] sizes, boolean[] dirs, boolean push) {
         post(() -> {
+            if (push && Trust.pinned(this) && !Trust.valid(this, connectedHostKey, Trust.ROLE_FULL_HOST)) {
+                // Signed control: only an approved FULL computer may push files to this phone (never a one-way one).
+                android.widget.Toast.makeText(this, "已拒收：這台電腦（單純執行端）不能主動傳檔案過來", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
             if (push) { downloadAll(clipId, paths, sizes, dirs, true); return; }
             if (listener != null) listener.onClipFiles(clipId, paths, sizes, dirs);
         });

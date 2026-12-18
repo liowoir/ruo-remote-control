@@ -514,6 +514,7 @@ void WebGate::Serve(std::shared_ptr<Client> c) {
                               "Access-Control-Allow-Origin: *\r\n");
         }
         if (path == "/api/peers") {  // the tailnet's computers (for the page's "switch computer" list); tailnet members only
+            if (h_.oneWay) return respondStr(403, "application/json", "{\"error\":\"not allowed\"}");
             int why = 0;
             if (!Authorize(tsUser, "", &why)) return respondStr(403, "application/json", "{\"error\":\"not allowed\"}");
             std::string js = RunTailscale(L"status --json", 8000);
@@ -542,21 +543,39 @@ void WebGate::Serve(std::shared_ptr<Client> c) {
     uint8_t op = 0;
     std::vector<uint8_t> msg;
     bool timedOut = false;
-    auto reject = [&](int reason) {
-        uint8_t m[3] = {1, 0, (uint8_t)reason};
+    auto reject = [&](int reason, const std::string& code = std::string()) {
+        std::vector<uint8_t> m = {1, 0, (uint8_t)reason, (uint8_t)code.size(), (uint8_t)(code.size() >> 8)};
+        m.insert(m.end(), code.begin(), code.end());
         uint8_t hdr[10];
-        size_t hl = FrameHeader(2, 3, hdr);
+        size_t hl = FrameHeader(2, m.size(), hdr);
         SendAll(s, hdr, hl);
-        SendAll(s, m, 3);
+        SendAll(s, m.data(), m.size());
         Sleep(50);
         fail();
     };
-    if (!ReadMessage(s, &op, &msg, &timedOut) || op != 2 || msg.empty() || msg[0] != 0x01) return fail();
-    std::string pw((const char*)msg.data() + 1, msg.size() - 1);
+    // [0x01][password] (older pages) or [0x03][u8 n][browser token, n bytes][password]
+    if (!ReadMessage(s, &op, &msg, &timedOut) || op != 2 || msg.empty() || (msg[0] != 0x01 && msg[0] != 0x03)) return fail();
+    std::string token, pw;
+    if (msg[0] == 0x03) {
+        size_t n = msg.size() > 1 ? msg[1] : 0;
+        if (msg.size() < 2 + n) return fail();
+        token.assign((const char*)msg.data() + 2, n);
+        pw.assign((const char*)msg.data() + 2 + n, msg.size() - 2 - n);
+    } else {
+        pw.assign((const char*)msg.data() + 1, msg.size() - 1);
+    }
     int reason = 0;
     if (!Authorize(tsUser, pw, &reason)) {
         FWARN("web: login refused (%s, reason %d)", tsUser.empty() ? "no tailnet identity" : tsUser.c_str(), reason);
         return reject(reason);
+    }
+    if (h_.browser) {
+        std::string code;
+        int r = h_.browser(token, tsUser, &code);
+        if (r) {
+            FWARN("web: browser of '%s' is not approved yet (code %s)", tsUser.c_str(), code.c_str());
+            return reject(r, code);
+        }
     }
     {
         std::lock_guard<std::mutex> lk(mu_);

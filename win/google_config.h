@@ -27,4 +27,18 @@ inline constexpr const char* kClientSecret = RRC_GOOGLE_CLIENT_SECRET;
 inline constexpr const char* kClientSecret = "";
 #endif
 
+// Signed control (core/trust.h): the owner's account root key and Hash("rrc-owner-v1" + Google sub) of the account it
+// belongs to, compiled into the owner's builds from the same git-ignored file:
+//     #define RRC_TRUST_ROOT  "<64 hex>"
+//     #define RRC_TRUST_OWNER "<64 hex>"
+// A device adopts the root ONLY from here (never from Drive, which every device of the account -- a one-way PC
+// included -- can write), and only when it is signed in to that account. Other accounts: old behaviour.
+#ifdef RRC_TRUST_ROOT
+inline constexpr const char* kTrustRoot = RRC_TRUST_ROOT;
+inline constexpr const char* kTrustOwner = RRC_TRUST_OWNER;
+#else
+inline constexpr const char* kTrustRoot = "";
+inline constexpr const char* kTrustOwner = "";
+#endif
+
 }  // namespace flux::gauth

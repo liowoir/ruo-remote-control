@@ -29,6 +29,13 @@ public final class Native {
     public static native void wheel(int vertical, int horizontal);
     public static native void setDisplay(int index);
     public static native void ctrlAltDel();
+
+    // ---- signed control (core/trust.h); certs / revokes are the hex payloads of the account's notes
+    public static native boolean trustValid(String rootHex, String[] certs, String[] revokes, String subjectHex, int role);
+    public static native String[] trustSubjects(String rootHex, String[] certs, String[] revokes, int role);
+    public static native String[] trustRootNote(String note);  // {root, signer} or null
+    public static native String trustCode(int kind, String subjectHex, String hostHex, String rootHex);
+    public static native String trustOwnerHash(String sub);
     public static native void gamepadAttach(int pad, boolean attached);
     public static native void gamepad(int pad, int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
 

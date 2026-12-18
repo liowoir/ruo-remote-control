@@ -217,6 +217,58 @@ public final class GoogleAuth {
         }
     }
 
+    /** Small notes of signed control (core/trust.h): fills `out` with {name, description} of files whose name starts
+     *  with `prefix`. Anything here may have been written by any device of the account: verify before believing. */
+    public static String listNotes(Context c, String prefix, java.util.List<String[]> out) {
+        try {
+            String access = accessToken(c);
+            if (access == null) return "尚未登入 Google";
+            String pageToken = "";
+            do {
+                JSONObject list = get("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&pageSize=500&fields="
+                        + enc("nextPageToken,files(name,description)") + "&q=" + enc("name contains '" + prefix + "'")
+                        + (pageToken.isEmpty() ? "" : "&pageToken=" + enc(pageToken)), access);
+                JSONArray files = list.optJSONArray("files");
+                for (int i = 0; files != null && i < files.length(); i++) {
+                    JSONObject f = files.getJSONObject(i);
+                    String name = f.optString("name", "");
+                    if (name.startsWith(prefix)) out.add(new String[]{name, f.optString("description", "")});
+                }
+                pageToken = list.optString("nextPageToken", "");
+            } while (!pageToken.isEmpty());
+            return null;
+        } catch (HttpError e) {
+            return e.code == 401 ? "Google 登入已失效，請重新登入" : "Google Drive 回應錯誤 " + e.code;
+        } catch (Exception e) {
+            return "連不上 Google（" + e.getMessage() + "）";
+        }
+    }
+
+    /** Creates or replaces a note. Returns an error text, or null. */
+    public static String putNote(Context c, String name, String text) {
+        try {
+            String access = accessToken(c);
+            if (access == null) return "尚未登入 Google";
+            JSONObject list = get("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id)&q=" + enc("name = '" + name + "'"), access);
+            JSONArray files = list.optJSONArray("files");
+            JSONObject meta = new JSONObject();
+            meta.put("description", text);
+            if (files != null && files.length() > 0) {
+                request("https://www.googleapis.com/drive/v3/files/" + enc(files.getJSONObject(0).optString("id", "")), "PATCH",
+                        meta.toString(), "application/json; charset=UTF-8", access);
+            } else {
+                meta.put("name", name);
+                meta.put("parents", new JSONArray().put("appDataFolder"));
+                request("https://www.googleapis.com/drive/v3/files", "POST", meta.toString(), "application/json; charset=UTF-8", access);
+            }
+            return null;
+        } catch (HttpError e) {
+            return e.code == 401 ? "Google 登入已失效，請重新登入" : "Google Drive 回應錯誤 " + e.code;
+        } catch (Exception e) {
+            return "連不上 Google（" + e.getMessage() + "）";
+        }
+    }
+
     // ------------------------------------------------------------ plumbing
 
     private static String accessToken(Context c) throws Exception {
@@ -244,7 +296,12 @@ public final class GoogleAuth {
         HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
         h.setConnectTimeout(15_000);
         h.setReadTimeout(20_000);
-        h.setRequestMethod(method);
+        if ("PATCH".equals(method)) {  // HttpURLConnection has no PATCH; Google APIs honour the override header
+            h.setRequestMethod("POST");
+            h.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+        } else {
+            h.setRequestMethod(method);
+        }
         if (access != null) h.setRequestProperty("Authorization", "Bearer " + access);
         if (body != null) {
             h.setDoOutput(true);

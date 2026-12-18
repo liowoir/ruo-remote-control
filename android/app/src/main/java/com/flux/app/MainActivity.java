@@ -415,6 +415,8 @@ public class MainActivity extends Activity implements Flux.Listener {
         }
         adapter.clear();
         for (Flux.Host h : rows) adapter.add(h.name);
+        String code = Trust.pendingCode(this);  // a new phone waits for the owner's approval (signed control)
+        if (!code.isEmpty()) status.setText("⏳ 這支手機等待核准：在你已信任的電腦上，RRC 跳出的視窗確認碼是 " + code + " 時按「核准」");
         adapter.notifyDataSetChanged();
     }
 

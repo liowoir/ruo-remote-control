@@ -41,6 +41,10 @@ public:
         std::function<void(uint32_t id, const uint8_t* p, size_t n)> fast;
         std::function<void()> requestKey;
         std::function<void(uint32_t kbps)> bitrate;  // lowest target over the browsers (0 = none connected)
+        // Signed control (core/trust.h): is this browser (its random token) approved? Returns 0 = yes / not in use,
+        // 7 = not yet (an approval request was made; *code is what both screens show).
+        std::function<int(const std::string& token, const std::string& user, std::string* code)> browser;
+        bool oneWay = false;  // RRC_ows: no list of the other computers
     };
 
     bool Start(uint16_t port, Hooks h);

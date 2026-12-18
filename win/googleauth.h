@@ -49,4 +49,14 @@ struct HostEntry {
 bool PublishHost(const HostEntry& h, std::wstring* err);  // create or update
 bool ListHosts(std::vector<HostEntry>* out, std::wstring* err);
 
+// ---- small notes in the same folder (trust root, certificates, approval requests: see core/trust.h) ----
+// Name + description only; the description carries the (signed) payload. Anything here may have been written by any
+// device of the account, so callers verify signatures before believing it.
+struct Note {
+    std::string name, text;
+};
+bool ListNotes(const std::string& prefix, std::vector<Note>* out, std::wstring* err);
+bool PutNote(const std::string& name, const std::string& text, std::wstring* err);  // create or replace
+bool DeleteNote(const std::string& name, std::wstring* err);
+
 }  // namespace flux::gauth

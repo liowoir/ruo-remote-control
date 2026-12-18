@@ -575,4 +575,51 @@ bool RemoveDevice(const std::string& pkHex, std::wstring* err) {
     return true;
 }
 
+bool ListNotes(const std::string& prefix, std::vector<Note>* out, std::wstring* err) {
+    std::string access = AccessToken(err);
+    if (access.empty()) return false;
+    std::vector<DriveFile> files;
+    if (!DriveList(access, &files, err, prefix.c_str())) return false;
+    out->clear();
+    for (auto& f : files)
+        if (f.name.compare(0, prefix.size(), prefix) == 0) out->push_back({f.name, f.description});
+    return true;
+}
+
+bool PutNote(const std::string& name, const std::string& text, std::wstring* err) {
+    std::string access = AccessToken(err);
+    if (access.empty()) return false;
+    std::string q = UrlEncode("name = '" + name + "'");
+    std::string body;
+    int st = Http(L"www.googleapis.com", L"/drive/v3/files?spaces=appDataFolder&fields=files(id)&q=" + win::Wide(q), L"GET", "",
+                  L"Authorization: Bearer " + win::Wide(access) + L"\r\n", &body);
+    if (st != 200) { *err = DriveError(st, body); return false; }
+    std::string id = JsonVal(body, "id");
+    std::string json = "{\"description\":\"" + JsonEscape(text) + "\"";
+    std::string resp;
+    std::wstring hdr = L"Authorization: Bearer " + win::Wide(access) + L"\r\nContent-Type: application/json; charset=UTF-8\r\n";
+    if (!id.empty())
+        st = Http(L"www.googleapis.com", L"/drive/v3/files/" + win::Wide(UrlEncode(id)), L"PATCH", json + "}", hdr, &resp);
+    else
+        st = Http(L"www.googleapis.com", L"/drive/v3/files", L"POST",
+                  json + ",\"name\":\"" + JsonEscape(name) + "\",\"parents\":[\"appDataFolder\"]}", hdr, &resp);
+    if (st != 200) { *err = DriveError(st, resp); return false; }
+    return true;
+}
+
+bool DeleteNote(const std::string& name, std::wstring* err) {
+    std::string access = AccessToken(err);
+    if (access.empty()) return false;
+    std::vector<DriveFile> files;
+    if (!DriveList(access, &files, err, name.c_str())) return false;
+    for (auto& f : files) {
+        if (f.name != name) continue;
+        std::string resp;
+        int st = Http(L"www.googleapis.com", L"/drive/v3/files/" + win::Wide(UrlEncode(f.id)), L"DELETE", "",
+                      L"Authorization: Bearer " + win::Wide(access) + L"\r\n", &resp);
+        if (st != 204 && st != 200) { *err = DriveError(st, resp); return false; }
+    }
+    return true;
+}
+
 }  // namespace flux::gauth

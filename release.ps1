@@ -33,9 +33,10 @@ if (-not $NoBuild) {
 
 $exe = Join-Path $PSScriptRoot "bin\RRC.exe"
 $apk = Join-Path $PSScriptRoot "bin\flux-android.apk"
-foreach ($f in @($exe, $apk)) { if (-not (Test-Path $f)) { Fail "找不到 $f" } }
+$ows = Join-Path $PSScriptRoot "bin\RRC_ows.exe"   # the one-way build (may only be controlled)
+foreach ($f in @($exe, $apk, $ows)) { if (-not (Test-Path $f)) { Fail "找不到 $f" } }
 if (-not $NoBuild) {
-    foreach ($f in @($exe, $apk)) { if ((Get-Item $f).LastWriteTime -lt $t0) { Fail "$f 不是這次編出來的" } }
+    foreach ($f in @($exe, $apk, $ows)) { if ((Get-Item $f).LastWriteTime -lt $t0) { Fail "$f 不是這次編出來的" } }
 }
 # The exe carries its version string; make sure it is the one being released.
 $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
@@ -46,6 +47,7 @@ $stage = Join-Path $PSScriptRoot "build\release"
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $exe (Join-Path $stage "RRC.exe") -Force
 Copy-Item $apk (Join-Path $stage "RRC-Android.apk") -Force
+Copy-Item $ows (Join-Path $stage "RRC_ows.exe") -Force
 Copy-Item $apk (Join-Path $PSScriptRoot "dist\RRC-Android.apk") -Force
 
 if (-not $Notes) { $Notes = "RRC $ver" }
@@ -64,7 +66,7 @@ git push -q origin $branch
 if ($LASTEXITCODE -ne 0) { Fail "git push" }
 
 Write-Host "建立 GitHub 發布 $tag..."
-$assets = @((Join-Path $stage "RRC.exe"), (Join-Path $stage "RRC-Android.apk"))
+$assets = @((Join-Path $stage "RRC.exe"), (Join-Path $stage "RRC-Android.apk"), (Join-Path $stage "RRC_ows.exe"))
 # (cmd.exe: Windows PowerShell 5 turns a native command's stderr into a terminating error under "Stop")
 & cmd.exe /c "gh release view $tag >nul 2>&1"
 if ($LASTEXITCODE -eq 0) {

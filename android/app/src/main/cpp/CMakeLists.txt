@@ -17,7 +17,7 @@ add_library(flux SHARED
   android_audio.cpp
   android_host.cpp
   ${CORE}/platform.cpp ${CORE}/crypto.cpp ${CORE}/fec.cpp ${CORE}/stream.cpp ${CORE}/video.cpp
-  ${CORE}/transport.cpp ${CORE}/connection.cpp ${CORE}/host.cpp ${CORE}/client.cpp ${CORE}/transfer.cpp
+  ${CORE}/transport.cpp ${CORE}/connection.cpp ${CORE}/host.cpp ${CORE}/client.cpp ${CORE}/transfer.cpp ${CORE}/trust.cpp
   ${TP}/monocypher/monocypher.c)
 target_include_directories(flux PRIVATE ${CORE})
 target_compile_options(flux PRIVATE -O2 -Wall -Wno-unused-function)
