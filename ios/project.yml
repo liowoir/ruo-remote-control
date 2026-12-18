@@ -1,0 +1,83 @@
+# XcodeGen spec for the iPad/iPhone client. Built on GitHub Actions (macOS) -> unsigned RRC-iPad.ipa,
+# which the user signs + installs with Sideloadly. Generated, never committed: RRC.xcodeproj, RRC/Info.plist,
+# RRC/GoogleConfig.swift (written from repository secrets by the workflow).
+name: RRC
+options:
+  bundleIdPrefix: com.ruoruo
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CLANG_CXX_LANGUAGE_STANDARD: c++20
+    CLANG_CXX_LIBRARY: libc++
+    GCC_C_LANGUAGE_STANDARD: gnu11
+    CLANG_ENABLE_OBJC_ARC: YES
+    ENABLE_BITCODE: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+targets:
+  RRC:
+    type: application
+    platform: iOS
+    sources:
+      - path: RRC
+      - path: ../core
+        includes:
+          - platform.cpp
+          - crypto.cpp
+          - fec.cpp
+          - stream.cpp
+          - video.cpp
+          - transport.cpp
+          - connection.cpp
+          - host.cpp
+          - client.cpp
+          - transfer.cpp
+          - "*.h"
+      - path: ../third_party/monocypher/monocypher.c
+    dependencies:  # the Objective-C++ bridge doesn't auto-link its frameworks
+      - sdk: VideoToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: AVFoundation.framework
+      - sdk: GameController.framework
+      - sdk: AudioToolbox.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ruoruo.rrc
+        PRODUCT_NAME: RRC
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_OBJC_BRIDGING_HEADER: RRC/RRC-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/../core
+          - $(SRCROOT)/../third_party/opus/include
+        OTHER_LDFLAGS: "$(inherited) $(SRCROOT)/build/opus-install/lib/libopus.a"
+        MARKETING_VERSION: "0.9.21"
+        CURRENT_PROJECT_VERSION: "3"
+        GCC_WARN_INHIBIT_ALL_WARNINGS: NO
+    info:
+      path: RRC/Info.plist
+      properties:
+        CFBundleDisplayName: RRC 遠端
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIApplicationSupportsIndirectInputEvents: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        NSLocalNetworkUsageDescription: 用來尋找並連線到同一個網路裡的電腦
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        GCSupportsControllerUserInteraction: true
+        GCSupportedGameControllers:
+          - ProfileName: ExtendedGamepad

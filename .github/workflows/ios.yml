@@ -1,0 +1,53 @@
+# Builds the iPad/iPhone client on a GitHub macOS runner -> unsigned RRC-iPad.ipa artifact
+# (install with Sideloadly + your Apple ID). App OAuth settings are added LOCALLY after download.
+# The macOS runner receives no desktop OAuth settings.
+# Manual only (Actions tab -> iOS -> Run workflow): the iPad build runs on demand.
+name: iOS
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build bundled Opus for iOS
+        working-directory: ios
+        run: bash build-opus.sh
+
+      - name: Check portable audio buffer
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror ios/tests/audio_buffer_test.cpp -o "$RUNNER_TEMP/rrc-audio-test"
+          "$RUNNER_TEMP/rrc-audio-test"
+
+      - name: Validate Swift syntax
+        run: xcrun swiftc -frontend -parse ios/RRC/*.swift
+
+      - name: Build
+        working-directory: ios
+        run: |
+          xcodebuild -project RRC.xcodeproj -scheme RRC -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
+
+      - name: Package IPA
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/RRC.app Payload/
+          zip -qry RRC-iPad.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RRC-iPad
+          path: ios/RRC-iPad.ipa
+          retention-days: 30

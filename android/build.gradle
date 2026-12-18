@@ -1,0 +1,12 @@
+buildscript {
+    // AGP 9.0.1 asks for Kotlin plugin 2.2.10; 2.2.20 (same minor line) is what the offline cache has.
+    configurations.classpath {
+        resolutionStrategy.eachDependency { d ->
+            if (d.requested.group == 'org.jetbrains.kotlin' && d.requested.name.startsWith('kotlin-gradle-plugin') && d.requested.version?.startsWith('2.2.')) d.useVersion '2.2.20'
+        }
+    }
+}
+
+plugins {
+    id 'com.android.application' version '9.0.1' apply false
+}

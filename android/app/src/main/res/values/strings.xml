@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_description">讓電腦上的 RRC 透過觸控手勢與系統按鍵控制這支手機（返回、主畫面、點擊、滑動）。只有在你開啟「讓這支手機可被控制」時，而且是你自己的電腦連進來才會動作。</string>
+</resources>

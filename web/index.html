@@ -1,0 +1,1141 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="RRC">
+<meta name="theme-color" content="#0e1014">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/icon-180.png">
+<title>RRC 遠端</title>
+<style>
+:root{
+  --bg:#0e1014; --panel:#171a21; --card:#1d2129; --line:#2a2f3a; --text:#e8eaf0; --dim:#9aa1af;
+  --accent:#4fc3f7; --accent-ink:#04202c; --warn:#ffb74d; --bad:#ef5350; --good:#66bb6a;
+  --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
+  --safe-l:env(safe-area-inset-left,0px); --safe-r:env(safe-area-inset-right,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
+  overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+button{font:inherit;color:inherit}
+.hide{display:none!important}
+
+/* ---------------------------------------------------------------- home */
+#home{position:fixed;inset:0;overflow:auto;padding:calc(var(--safe-t) + 28px) calc(var(--safe-r) + 20px) calc(var(--safe-b) + 28px) calc(var(--safe-l) + 20px)}
+#home .wrap{max-width:560px;margin:0 auto}
+h1{font-size:26px;margin:0 0 4px}
+.sub{color:var(--dim);margin:0 0 22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+.card h2{font-size:13px;letter-spacing:.06em;color:var(--dim);margin:0 0 10px;font-weight:600}
+.pc{display:flex;align-items:center;gap:12px}
+.pc svg{flex:none;width:34px;height:34px;color:var(--accent)}
+.pc .name{font-size:19px;font-weight:600}
+.pc .meta{color:var(--dim);font-size:13px}
+input[type=password],input[type=text],textarea,select{width:100%;background:#12151b;color:var(--text);border:1px solid var(--line);
+  border-radius:12px;padding:12px 14px;font:inherit;-webkit-user-select:text;user-select:text;outline:none}
+input:focus,textarea:focus,select:focus{border-color:var(--accent)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--accent);color:var(--accent-ink);border:0;border-radius:999px;
+  padding:12px 22px;font-weight:700;cursor:pointer}
+.btn.sec{background:#262b36;color:var(--text);font-weight:600}
+.btn.sm{padding:8px 14px;font-size:14px}
+.btn:active{filter:brightness(.9)}
+.btn:disabled{opacity:.5}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+.msg{min-height:22px;margin-top:10px;color:var(--warn);font-size:14px}
+.peer{display:flex;align-items:center;gap:12px;padding:12px 4px;border-top:1px solid var(--line);cursor:pointer}
+.peer:first-of-type{border-top:0}
+.peer .dot{width:10px;height:10px;border-radius:50%;background:#555;flex:none}
+.peer .dot.on{background:var(--good)}
+.peer .t{flex:1}
+.peer .n{font-weight:600}
+.peer .m{color:var(--dim);font-size:13px}
+.hint{color:var(--dim);font-size:13px;margin-top:8px}
+
+/* ---------------------------------------------------------------- stream */
+#stream{position:fixed;inset:0;background:#000;overflow:hidden;touch-action:none}
+#v{position:absolute;display:block;background:#000;image-rendering:auto}
+#cur{position:absolute;pointer-events:none;display:none}
+#chip{position:absolute;left:calc(var(--safe-l) + 12px);top:calc(var(--safe-t) + 10px);padding:4px 10px;border-radius:999px;background:rgba(0,0,0,.55);
+  color:#cfd6e4;font-size:12px;font-variant-numeric:tabular-nums;pointer-events:none}
+#toast{position:absolute;left:50%;top:calc(var(--safe-t) + 14px);transform:translateX(-50%);max-width:80%;background:rgba(20,24,32,.92);border:1px solid var(--line);
+  padding:8px 16px;border-radius:999px;font-size:14px;pointer-events:none;opacity:0;transition:opacity .2s}
+#toast.on{opacity:1}
+#busy{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#cfd6e4;font-size:15px;pointer-events:none;text-align:center;padding:30px}
+#fab{position:absolute;width:48px;height:48px;border-radius:50%;background:rgba(23,26,33,.82);border:1px solid #3a4150;display:flex;align-items:center;justify-content:center;
+  touch-action:none;color:var(--accent);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+#fab svg{width:24px;height:24px}
+#kbd{position:fixed;left:-1000px;top:0;width:10px;height:10px;opacity:0;font-size:16px}
+#mbtns{position:absolute;bottom:calc(var(--safe-b) + 24px);left:0;right:0;display:flex;justify-content:space-between;padding:0 calc(var(--safe-l) + 30px);pointer-events:none}
+#mbtns div{pointer-events:auto;width:92px;height:62px;border-radius:16px;background:rgba(23,26,33,.75);border:1px solid #3a4150;display:flex;align-items:center;justify-content:center;font-weight:700}
+#mbtns div.down{background:var(--accent);color:var(--accent-ink)}
+
+#keys{position:absolute;left:0;right:0;bottom:0;background:rgba(18,21,27,.96);border-top:1px solid var(--line);padding:8px calc(var(--safe-r) + 8px) calc(var(--safe-b) + 8px) calc(var(--safe-l) + 8px);
+  display:flex;flex-wrap:wrap;gap:6px;justify-content:center;max-height:46%;overflow:auto}
+#panel,#keys{touch-action:pan-y}
+#keys button{min-width:46px;height:38px;padding:0 10px;border-radius:10px;background:#262b36;border:1px solid #333a48;font-size:14px;font-weight:600}
+#keys button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+#keys .sep{width:100%;height:0}
+
+#panel{position:absolute;top:0;bottom:0;right:0;width:min(380px,92vw);background:var(--panel);border-left:1px solid var(--line);
+  padding:calc(var(--safe-t) + 14px) calc(var(--safe-r) + 14px) calc(var(--safe-b) + 14px) 14px;overflow:auto;transform:translateX(105%);transition:transform .2s ease;
+  -webkit-overflow-scrolling:touch}
+#panel.on{transform:none}
+#panel h3{font-size:12px;letter-spacing:.08em;color:var(--dim);margin:20px 0 8px;font-weight:600}
+#panel h3:first-child{margin-top:4px}
+.seg{display:flex;background:#12151b;border:1px solid var(--line);border-radius:12px;padding:3px;gap:3px}
+.seg button{flex:1;background:transparent;border:0;border-radius:9px;padding:8px 4px;font-size:14px;color:var(--dim);font-weight:600}
+.seg button.on{background:#2b3140;color:var(--text)}
+.opt{display:flex;align-items:center;justify-content:space-between;padding:9px 2px;gap:10px}
+.opt .l{flex:1}
+.opt .s{color:var(--dim);font-size:12px}
+.sw{appearance:none;-webkit-appearance:none;width:50px;height:30px;border-radius:15px;background:#3a4150;position:relative;flex:none;outline:none}
+.sw:after{content:"";position:absolute;left:3px;top:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .15s}
+.sw:checked{background:var(--accent)}
+.sw:checked:after{left:23px}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.val{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+.pbtns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.files a{display:block;color:var(--accent);padding:6px 0;word-break:break-all}
+.small{font-size:12px;color:var(--dim)}
+</style>
+</head>
+<body>
+
+<!-- ============================================================ home -->
+<div id="home">
+ <div class="wrap">
+  <h1>Ruo Remote Control</h1>
+  <p class="sub">用瀏覽器遠端操作你的電腦</p>
+
+  <div class="card">
+   <h2>這台電腦</h2>
+   <div class="pc">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+    <div><div class="name" id="hostName">…</div><div class="meta" id="hostMeta"></div></div>
+   </div>
+   <div id="pwBox" class="hide" style="margin-top:14px">
+    <input id="pw" type="password" placeholder="這台電腦的密碼" autocomplete="current-password" autocapitalize="off" autocorrect="off">
+   </div>
+   <div class="row" style="margin-top:14px">
+    <button class="btn" id="go">連線</button>
+    <label class="row small hide" id="rememberBox"><input type="checkbox" id="remember" checked> 記住密碼</label>
+   </div>
+   <div class="msg" id="homeMsg"></div>
+   <div class="hint" id="homeHint"></div>
+  </div>
+
+  <div class="card" id="peersCard">
+   <h2>你的其他電腦（Tailscale）</h2>
+   <div id="peers" class="small">讀取中…</div>
+  </div>
+  <div class="hint">加到主畫面後會以全螢幕開啟（分享按鈕 → 加入主畫面）。</div>
+ </div>
+</div>
+
+<!-- ============================================================ stream -->
+<div id="stream" class="hide">
+ <canvas id="v"></canvas>
+ <canvas id="cur"></canvas>
+ <div id="busy">連線中…</div>
+ <div id="chip" class="hide"></div>
+ <div id="toast"></div>
+ <div id="mbtns" class="hide"><div id="mbL">左鍵</div><div id="mbR">右鍵</div></div>
+ <div id="fab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></div>
+ <textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+
+ <div id="keys" class="hide"></div>
+
+ <div id="panel">
+  <div class="row" style="margin-bottom:6px">
+   <div class="grow"><b id="pName">RRC</b><div class="small" id="pInfo"></div></div>
+   <button class="btn sec sm" id="pClose">收起</button>
+  </div>
+
+  <h3>快速</h3>
+  <div class="pbtns">
+   <button class="btn sec sm" id="bKbd">鍵盤</button>
+   <button class="btn sec sm" id="bKeys">特殊鍵</button>
+   <button class="btn sec sm" id="bFull">全螢幕</button>
+   <button class="btn sec sm" id="bReset">重設縮放</button>
+  </div>
+
+  <h3>觸控方式</h3>
+  <div class="seg" id="segTouch"><button data-v="direct">直接點擊</button><button data-v="pad">觸控板</button></div>
+  <div class="opt"><div class="l">觸控板速度<div class="s" id="sSpeed"></div></div></div>
+  <input type="range" id="rSpeed" min="5" max="40" value="16">
+  <div class="opt"><div class="l">自然捲動<div class="s">兩指往下滑，畫面內容往下</div></div><input type="checkbox" class="sw" id="oNat"></div>
+  <div class="opt"><div class="l">顯示滑鼠按鍵<div class="s">觸控板模式拖曳用</div></div><input type="checkbox" class="sw" id="oMb"></div>
+
+  <h3>顯示器</h3>
+  <div class="seg" id="segDisp"></div>
+
+  <h3>畫質</h3>
+  <div class="seg" id="segMode"><button data-v="0">低延遲</button><button data-v="1">平衡</button><button data-v="2">高畫質</button></div>
+  <div class="opt"><div class="l">最高流量</div><div class="val" id="vKbps"></div></div>
+  <input type="range" id="rKbps" min="2" max="60" value="20">
+  <div class="opt"><div class="l">更新率</div></div>
+  <div class="seg" id="segFps"><button data-v="30">30</button><button data-v="60">60</button></div>
+  <div class="opt"><div class="l">解析度上限</div></div>
+  <div class="seg" id="segRes"><button data-v="0">跟隨螢幕</button><button data-v="1920">1080p</button><button data-v="1280">720p</button></div>
+  <div class="opt"><div class="l">固定流量<div class="s">不自動降低畫質</div></div><input type="checkbox" class="sw" id="oFixed"></div>
+
+  <h3>聲音</h3>
+  <div class="opt"><div class="l">播放電腦的聲音</div><input type="checkbox" class="sw" id="oAudio" checked></div>
+  <input type="range" id="rVol" min="0" max="100" value="100">
+
+  <h3>電腦</h3>
+  <div class="opt"><div class="l">鎖定畫面睡眠<div class="s">連線時不要鎖定或休眠這台電腦</div></div><input type="checkbox" class="sw" id="oAwake"></div>
+
+  <h3>剪貼簿與文字</h3>
+  <textarea id="pcClip" rows="2" placeholder="電腦的剪貼簿文字會出現在這裡" readonly></textarea>
+  <div class="row" style="margin-top:8px"><button class="btn sec sm" id="bCopyPc">複製到 iPad</button></div>
+  <textarea id="sendTxt" rows="2" placeholder="輸入要送到電腦的文字" style="margin-top:10px"></textarea>
+  <div class="row" style="margin-top:8px">
+   <button class="btn sec sm" id="bTypeTxt">打字到電腦</button>
+   <button class="btn sec sm" id="bClipTxt">放進電腦剪貼簿</button>
+   <button class="btn sec sm" id="bPaste">貼上 iPad 剪貼簿</button>
+  </div>
+
+  <h3>檔案</h3>
+  <div class="row"><label class="btn sec sm">傳檔案到電腦<input type="file" id="upFile" multiple style="display:none"></label></div>
+  <div class="small" id="upInfo"></div>
+  <div class="files" id="downs"></div>
+
+  <h3>連線</h3>
+  <div class="opt"><div class="l">顯示狀態列<div class="s">幀率、流量、延遲</div></div><input type="checkbox" class="sw" id="oStats"></div>
+  <div class="opt"><div class="l">文字模式<div class="s">用外接鍵盤輸入中文時打開</div></div><input type="checkbox" class="sw" id="oText"></div>
+  <div class="row" style="margin-top:12px"><button class="btn sec sm" id="bBack" style="background:#3a2226;color:#ffb4ab">中斷連線</button></div>
+  <div class="small" style="margin-top:14px" id="pVer"></div>
+ </div>
+</div>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const qs = new URLSearchParams(location.search);
+const DRY = qs.has('dry');           // test: log input instead of sending it to the PC
+const te = new TextEncoder(), td = new TextDecoder();
+
+// protocol numbers (core/protocol.h)
+const MSG = {CONFIG:3, BYE:4, KEY:10, MBTN:11, MABS:12, MREL:13, WHEEL:14, TEXT:15, PAD_ATTACH:16, CUR_SHAPE:20, CUR_USE:21, SET_DISPLAY:30,
+             SET_QUALITY:31, HOST_STATS:32, HOST_INFO:33, INPUT_MODE:40};
+const BULK = {CLIP_TEXT:1, CLIP_FILES:2, FILE_GET:3, FILE_DATA:4, FILE_ERROR:5, FILE_DONE:6, FILE_CANCEL:7};
+const QF = {FIXED:1, NO_AUDIO:4, KEEP_AWAKE:8};
+
+// ---------------------------------------------------------------- settings (kept in the browser)
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem('rrc.' + k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem('rrc.' + k, JSON.stringify(v)); }catch(e){} }
+};
+const S = {
+  touch: store.get('touch', 'direct'), speed: store.get('speed', 16), natural: store.get('natural', true), mbtns: store.get('mbtns', false),
+  mode: store.get('mode', 1), kbps: store.get('kbps', 20), fps: store.get('fps', 60), res: store.get('res', 0), fixed: store.get('fixed', false),
+  audio: store.get('audio', true), vol: store.get('vol', 100), awake: store.get('awake', false), stats: store.get('stats', false),
+  text: store.get('text', false), fab: store.get('fab', null)
+};
+
+// ---------------------------------------------------------------- helpers
+function toast(t, ms = 2200){
+  const e = $('#toast'); e.textContent = t; e.classList.add('on');
+  clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove('on'), ms);
+}
+function u16(v, at, x){ v.setUint16(at, x, true); }
+const rand32 = () => (Math.random() * 4294967296) >>> 0;
+function concat(...a){ let n = 0; for (const x of a) n += x.length; const o = new Uint8Array(n); let p = 0; for (const x of a){ o.set(x, p); p += x.length; } return o; }
+
+// ---------------------------------------------------------------- connection
+let ws = null, wantOpen = false, authed = false, retry = 0, password = store.get('pw', '');
+let hostInfo = {name:'', id:'', version:''}, myId = 0;
+let hello = null;
+
+function wsSend(kind, bytes){
+  if (!ws || ws.readyState !== 1) return false;
+  const b = new Uint8Array(1 + bytes.length); b[0] = kind; b.set(bytes, 1);
+  ws.send(b);
+  return true;
+}
+function ctl(type, body){
+  const b = new Uint8Array(2 + body.length); new DataView(b.buffer).setUint16(0, type, true); b.set(body, 2);
+  if (DRY && type >= 10 && type <= 15){ console.log('input', type, Array.from(body)); return; }
+  wsSend(0x10, b);
+}
+function bulk(type, body){
+  const b = new Uint8Array(2 + body.length); new DataView(b.buffer).setUint16(0, type, true); b.set(body, 2);
+  wsSend(0x11, b);
+}
+
+function openSocket(){
+  wantOpen = true;
+  if (ws){ try{ ws.onclose = null; ws.close(); }catch(e){} }
+  authed = false;
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  ws = new WebSocket(proto + location.host + '/ws');
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => wsSend(1, te.encode(password));
+  ws.onmessage = onWsMessage;
+  ws.onclose = () => { if (authed) onDisconnected('連線中斷'); else if (wantOpen && !authed) onAuthFail(0, '無法連線'); };
+  ws.onerror = () => {};
+}
+
+function onDisconnected(why){
+  authed = false;
+  stopMedia();
+  if (!wantOpen){ showHome(); return; }
+  $('#busy').classList.remove('hide'); $('#busy').textContent = why + '，重新連線中…';
+  retry++;
+  setTimeout(() => { if (wantOpen && !authed) openSocket(); }, Math.min(5000, 800 * retry));
+}
+
+const REASONS = {1:'密碼不對（這台電腦沒有綁定帳號時要輸入密碼）', 2:'這個 Tailscale 帳號不在允許名單：這台電腦已綁定 Google 帳號，只有同一個帳號登入 Tailscale 的裝置能連',
+                 3:'密碼試太多次，請 1 分鐘後再試', 4:'連線數已滿', 5:'這台電腦關閉了網頁連線', 6:'這台電腦不接受手機／平板（網頁）連線'};
+function onAuthFail(reason, text){
+  wantOpen = false;
+  authed = false;
+  $('#go').disabled = false;
+  showHome();
+  $('#homeMsg').textContent = text || REASONS[reason] || ('被拒絕（' + reason + '）');
+  if (reason === 1) $('#pwBox').classList.remove('hide');
+}
+
+function onWsMessage(ev){
+  const d = new Uint8Array(ev.data);
+  if (!d.length) return;
+  switch (d[0]){
+    case 1: {  // login result
+      if (d[1] !== 1){ onAuthFail(d[2]); return; }
+      const dv = new DataView(d.buffer);
+      myId = dv.getUint32(3, true);
+      let p = 7; const str = () => { const n = dv.getUint16(p, true); p += 2; const s = td.decode(d.subarray(p, p + n)); p += n; return s; };
+      str(); hostInfo.version = str(); hostInfo.id = str(); hostInfo.name = str();
+      authed = true; retry = 0;
+      if ($('#remember').checked && password) store.set('pw', password);
+      enterStream();
+      break;
+    }
+    case 2: setupDecoder(d); break;
+    case 3: onVideo(d); break;
+    case 4: onControl(d.subarray(1)); break;
+    case 5: onCursorPos(d.subarray(1)); break;
+    case 6: onPcm(d.subarray(1)); break;
+    case 7: onPong(d.subarray(1)); break;
+    case 8: onBulk(d.subarray(1)); break;
+  }
+}
+
+// ---------------------------------------------------------------- home screen
+function showHome(){
+  stopMedia();
+  $('#stream').classList.add('hide'); $('#home').classList.remove('hide');
+  try{ if (document.fullscreenElement) document.exitFullscreen(); }catch(e){}
+}
+
+async function loadHello(){
+  try{
+    const r = await fetch('/api/hello', {cache:'no-store'});
+    hello = await r.json();
+    $('#hostName').textContent = hello.name || '這台電腦';
+    $('#hostMeta').textContent = 'RRC v' + hello.version + (hello.owned ? ' · 已綁定 Google 帳號' : '');
+    if (!hello.web) $('#homeMsg').textContent = '這台電腦關閉了網頁連線';
+    // Locked (account-bound) PCs never take a password; the others may need one when the tailnet login is not allowed.
+    if (hello.owned){
+      $('#homeHint').textContent = '這台電腦只讓「同一個 Google 帳號」登入 Tailscale 的裝置連入，不需要密碼。';
+    } else {
+      $('#pwBox').classList.remove('hide'); $('#rememberBox').classList.remove('hide');
+      $('#pw').value = password;
+      $('#homeHint').textContent = '這台電腦還沒綁定 Google 帳號，用主機密碼連線（RRC 設定頁看得到）。綁定後就不用密碼。';
+    }
+    document.title = 'RRC · ' + (hello.name || '');
+  }catch(e){
+    $('#hostName').textContent = '讀不到這台電腦';
+  }
+}
+
+async function loadPeers(){
+  const box = $('#peers');
+  try{
+    const r = await fetch('/api/peers', {cache:'no-store'});
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    const peers = Object.values(j.Peer || {}).filter(p => (p.OS || '').toLowerCase() === 'windows');
+    if (!peers.length){ box.textContent = '沒有其他 Windows 電腦'; return; }
+    box.innerHTML = '';
+    const port = location.port ? ':' + location.port : '';
+    for (const p of peers){
+      const dns = (p.DNSName || '').replace(/\.$/, '');
+      const e = document.createElement('div'); e.className = 'peer';
+      e.innerHTML = '<span class="dot"></span><div class="t"><div class="n"></div><div class="m">檢查中…</div></div>';
+      e.querySelector('.n').textContent = p.HostName || dns;
+      box.appendChild(e);
+      const url = 'https://' + dns + port + '/';
+      e.onclick = () => { location.href = url; };
+      if (!p.Online){ e.querySelector('.m').textContent = '離線'; continue; }
+      const ac = new AbortController(); setTimeout(() => ac.abort(), 4000);
+      fetch(url + 'api/hello', {mode:'cors', signal: ac.signal, cache:'no-store'}).then(r => r.json()).then(h => {
+        e.querySelector('.dot').classList.add('on');
+        e.querySelector('.n').textContent = h.name || p.HostName;
+        e.querySelector('.m').textContent = h.web ? 'RRC v' + h.version + ' · 點一下開啟' : '網頁連線已關閉';
+      }).catch(() => { e.querySelector('.m').textContent = '沒有開啟網頁連線（要 RRC 0.9.34 以上，並在那台執行 tailscale serve）'; });
+    }
+  }catch(e){
+    box.textContent = '讀不到清單（需要用 Tailscale 帳號連進來）';
+  }
+}
+
+$('#go').onclick = () => {
+  if (typeof VideoDecoder === 'undefined'){
+    $('#homeMsg').textContent = '這個瀏覽器不支援影片解碼（WebCodecs）。iPad 請升級到 iPadOS 16.4 以上，並用 Safari。'; return;
+  }
+  password = $('#pw').value || '';
+  $('#homeMsg').textContent = ''; $('#go').disabled = true;
+  audioInit();   // must happen inside the tap
+  openSocket();
+};
+if (!$('#remember').checked) store.set('pw', '');
+
+// ---------------------------------------------------------------- stream screen
+const stage = $('#stream'), cv = $('#v'), g2 = cv.getContext('2d', {alpha:false, desynchronized:true});
+let vw = 0, vh = 0, view = {s:1, tx:0, ty:0};
+let displays = [], curDisplay = 0;
+
+let wakeLock = null;
+async function keepScreenOn(){
+  try{ if (navigator.wakeLock && authed && document.visibilityState === 'visible'){ wakeLock = await navigator.wakeLock.request('screen'); } }catch(e){}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepScreenOn(); });
+function enterStream(){
+  keepScreenOn();
+  $('#home').classList.add('hide'); stage.classList.remove('hide');
+  $('#go').disabled = false;
+  $('#busy').classList.remove('hide'); $('#busy').textContent = '等待畫面…';
+  $('#pName').textContent = hostInfo.name || 'RRC';
+  $('#pVer').textContent = '主機 RRC v' + hostInfo.version + ' · 網頁版';
+  sendQuality();
+  if (S.audio) wsSend(0x15, [1]);
+  startPing();
+  pollPads(true);
+  layout();
+  placeFab();
+}
+
+function stopMedia(){
+  try{ if (wakeLock){ wakeLock.release(); wakeLock = null; } }catch(e){}
+  if (dec){ try{ dec.close(); }catch(e){} dec = null; }
+  if (pending){ pending.close(); pending = null; }
+  gotKey = false;
+  clearInterval(pingT);
+  for (const k of Array.from(down)) keyUp(k);
+  if (pcm) pcm.port.postMessage({clear:true});
+}
+
+function layout(){
+  const W = stage.clientWidth, H = stage.clientHeight;
+  if (!vw || !vh){ return; }
+  const base = Math.min(W / vw, H / vh);
+  const w = vw * base * view.s, h = vh * base * view.s;
+  // keep the picture on screen
+  const mx = Math.max(0, (w - W) / 2), my = Math.max(0, (h - H) / 2);
+  view.tx = Math.max(-mx, Math.min(mx, view.tx)); view.ty = Math.max(-my, Math.min(my, view.ty));
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  cv.style.left = ((W - w) / 2 + view.tx) + 'px'; cv.style.top = ((H - h) / 2 + view.ty) + 'px';
+  drawCursor();
+}
+addEventListener('resize', () => { layout(); placeFab(); });
+
+// ---------------------------------------------------------------- video
+let dec = null, pending = null, gotKey = false, stat = {frames:0, bytes:0, drops:0, t0:performance.now(), fps:0, mbps:0, rtt:0};
+let lastConfig = null;
+
+async function setupDecoder(d){
+  const n = d[1]; const codec = td.decode(d.subarray(2, 2 + n)); const avcc = d.slice(2 + n);
+  lastConfig = {codec, description: avcc};
+  if (dec){ try{ dec.close(); }catch(e){} }
+  dec = new VideoDecoder({
+    output: f => { if (pending) pending.close(); pending = f; },
+    error: e => { console.warn('decoder', e); gotKey = false; wsSend(0x13, []); setTimeout(() => lastConfig && rebuildDecoder(), 50); }
+  });
+  const cfg = {codec, description: avcc, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware'};
+  try{
+    const sup = await VideoDecoder.isConfigSupported(cfg);
+    if (!sup.supported) delete cfg.hardwareAcceleration;
+  }catch(e){ delete cfg.hardwareAcceleration; }
+  try{ dec.configure(cfg); }catch(e){ console.warn(e); toast('影片解碼設定失敗'); }
+  gotKey = false;
+}
+function rebuildDecoder(){
+  if (!lastConfig) return;
+  const n = lastConfig.codec.length;
+  const d = concat(new Uint8Array([2, n]), te.encode(lastConfig.codec), lastConfig.description);
+  setupDecoder(d);
+}
+
+function onVideo(d){
+  if (!dec || dec.state !== 'configured') return;
+  const key = d[1] === 1;
+  if (!gotKey && !key) return;
+  if (dec.decodeQueueSize > 8 && !key){ stat.drops++; gotKey = false; wsSend(0x13, []); return; }
+  if (key) gotKey = true;
+  const ms = new DataView(d.buffer, d.byteOffset).getUint32(6, true);
+  stat.bytes += d.length;
+  try{
+    dec.decode(new EncodedVideoChunk({type: key ? 'key' : 'delta', timestamp: ms * 1000, data: d.subarray(10)}));
+  }catch(e){ console.warn(e); gotKey = false; wsSend(0x13, []); }
+}
+
+function frameLoop(){
+  if (pending){
+    const f = pending; pending = null;
+    if (f.displayWidth !== vw || f.displayHeight !== vh){
+      vw = f.displayWidth; vh = f.displayHeight; cv.width = vw; cv.height = vh; layout();
+    }
+    g2.drawImage(f, 0, 0);
+    f.close();
+    stat.frames++;
+    if ($('#busy') && !$('#busy').classList.contains('hide')) $('#busy').classList.add('hide');
+  }
+  flushMouse();
+  pollPads(false);
+  const now = performance.now();
+  if (now - stat.t0 >= 1000){
+    stat.fps = stat.frames * 1000 / (now - stat.t0); stat.mbps = stat.bytes * 8 / 1e3 / (now - stat.t0) ;
+    stat.frames = 0; stat.bytes = 0; stat.t0 = now;
+    if (S.stats){ const c = $('#chip'); c.classList.remove('hide'); c.textContent = vw + '×' + vh + ' · ' + stat.fps.toFixed(0) + ' fps · ' + stat.mbps.toFixed(1) + ' Mbps · ' + stat.rtt.toFixed(0) + ' ms' + (stat.drops ? ' · 丟 ' + stat.drops : ''); }
+    else $('#chip').classList.add('hide');
+  }
+  requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
+
+// ping
+let pingT = 0;
+function startPing(){
+  clearInterval(pingT);
+  pingT = setInterval(() => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, (performance.now() | 0) >>> 0, true); wsSend(0x14, b); }, 2000);
+}
+function onPong(d){ const t = new DataView(d.buffer, d.byteOffset).getUint32(0, true); stat.rtt = ((performance.now() | 0) >>> 0) - t; }
+
+// ---------------------------------------------------------------- audio (the host sends 48 kHz stereo s16)
+let actx = null, pcm = null, gain = null, silent = null;
+const WORKLET = `
+class P extends AudioWorkletProcessor{
+  constructor(){ super(); this.q=[]; this.n=0; this.off=0; this.primed=false;
+    this.port.onmessage=e=>{ if(e.data.clear){ this.q=[]; this.n=0; this.off=0; this.primed=false; return; }
+      this.q.push(e.data); this.n+=e.data.length/2;
+      while(this.n>9600){ const f=this.q.shift(); this.n-=f.length/2; this.off=0; } };
+  }
+  process(i,o){ const l=o[0][0], r=o[0][1]||o[0][0];
+    if(!this.primed){ if(this.n<1440){ l.fill(0); if(r!==l) r.fill(0); return true; } this.primed=true; }
+    for(let k=0;k<l.length;k++){
+      if(!this.q.length){ l[k]=0; r[k]=0; this.primed=false; continue; }
+      const f=this.q[0]; l[k]=f[this.off]; r[k]=f[this.off+1]; this.off+=2; this.n--;
+      if(this.off>=f.length){ this.q.shift(); this.off=0; }
+    }
+    return true; }
+}
+registerProcessor('rrc-pcm',P);`;
+async function audioInit(){
+  if (actx) { if (actx.state !== 'running') actx.resume(); return; }
+  try{
+    const AC = window.AudioContext || window.webkitAudioContext;
+    actx = new AC({sampleRate: 48000, latencyHint: 'interactive'});
+    // iOS plays Web Audio as "ambient" (muted by the silent switch) unless a media element is playing.
+    silent = document.createElement('audio'); silent.setAttribute('playsinline', ''); silent.loop = true;
+    silent.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=';
+    silent.play().catch(() => {});
+    const url = URL.createObjectURL(new Blob([WORKLET], {type: 'application/javascript'}));
+    await actx.audioWorklet.addModule(url);
+    pcm = new AudioWorkletNode(actx, 'rrc-pcm', {outputChannelCount: [2]});
+    gain = actx.createGain(); gain.gain.value = S.vol / 100;
+    pcm.connect(gain); gain.connect(actx.destination);
+    await actx.resume();
+  }catch(e){ console.warn('audio', e); actx = null; }
+}
+function onPcm(d){
+  if (!pcm || !S.audio || !actx || actx.state !== 'running') return;
+  const n = (d.length >> 2);
+  const s16 = new Int16Array(d.buffer.slice(d.byteOffset, d.byteOffset + n * 4));
+  const f = new Float32Array(n * 2);
+  for (let i = 0; i < n * 2; i++) f[i] = s16[i] / 32768;
+  pcm.port.postMessage(f, [f.buffer]);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible'){
+    if (actx && actx.state !== 'running') actx.resume();
+    if (wantOpen && (!ws || ws.readyState > 1)) openSocket();
+  }
+});
+
+// ---------------------------------------------------------------- messages from the host
+let curShapes = new Map(), curShape = null, curNorm = {x:0, y:0, vis:0};
+function onControl(m){
+  const dv = new DataView(m.buffer, m.byteOffset, m.length);
+  const type = dv.getUint16(0, true);
+  switch (type){
+    case MSG.CONFIG: {
+      const w = dv.getUint16(3, true), h = dv.getUint16(5, true); curDisplay = m[9]; const cnt = m[10];
+      let p = 11; displays = [];
+      for (let i = 0; i < cnt; i++){ const dw = dv.getUint16(p, true), dh = dv.getUint16(p + 2, true); const nl = m[p + 4]; const name = td.decode(m.subarray(p + 5, p + 5 + nl)); p += 5 + nl; displays.push({w:dw, h:dh, name}); }
+      buildDisplays();
+      $('#pInfo').textContent = w + '×' + h + ' · ' + dv.getUint16(7, true) + ' fps';
+      break;
+    }
+    case MSG.CUR_SHAPE: buildShape(m); break;
+    case MSG.CUR_USE: { const s = curShapes.get(dv.getUint32(2, true)); if (s){ curShape = s; drawCursor(); } break; }
+    case MSG.BYE: wantOpen = false; toast('電腦結束了這個連線'); showHome(); break;
+  }
+}
+
+function buildDisplays(){
+  const seg = $('#segDisp'); seg.innerHTML = '';
+  displays.forEach((d, i) => {
+    const b = document.createElement('button'); b.textContent = d.name.replace('*', '') + (d.name.startsWith('*') ? '★' : ''); b.dataset.v = i;
+    if (i === curDisplay) b.classList.add('on');
+    b.onclick = () => { ctl(MSG.SET_DISPLAY, new Uint8Array([i])); curDisplay = i; buildDisplays(); };
+    seg.appendChild(b);
+  });
+  seg.style.display = displays.length > 1 ? '' : 'none';
+}
+
+function buildShape(m){
+  const dv = new DataView(m.buffer, m.byteOffset, m.length);
+  const id = dv.getUint32(2, true), kind = m[6], w = dv.getUint16(7, true), h = dv.getUint16(9, true), pitch = dv.getUint16(11, true);
+  const hx = dv.getUint16(13, true), hy = dv.getUint16(15, true); const bits = m.subarray(17);
+  if (!w || !h) return;
+  let cw = w, ch = h; const img = new ImageData(w, h);
+  if (kind === 1){  // monochrome: AND mask rows, then XOR mask rows (1 bit per pixel, MSB first)
+    ch = h >> 1; const im2 = new ImageData(w, ch);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < w; x++){
+      const a = (bits[y * pitch + (x >> 3)] >> (7 - (x & 7))) & 1, xr = (bits[(y + ch) * pitch + (x >> 3)] >> (7 - (x & 7))) & 1;
+      const o = (y * w + x) * 4;
+      if (a && !xr){ im2.data[o + 3] = 0; }
+      else { const c = xr ? 255 : 0; im2.data[o] = im2.data[o + 1] = im2.data[o + 2] = c; im2.data[o + 3] = 255; }
+    }
+    store2(id, im2, w, ch, hx, hy); return;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++){
+    const i = y * pitch + x * 4; const b = bits[i], g = bits[i + 1], r = bits[i + 2], a = bits[i + 3]; const o = (y * w + x) * 4;
+    img.data[o] = r; img.data[o + 1] = g; img.data[o + 2] = b;
+    img.data[o + 3] = kind === 3 ? ((a && !(r | g | b)) ? 0 : 255) : a;
+  }
+  store2(id, img, cw, ch, hx, hy);
+}
+function store2(id, img, w, h, hx, hy){
+  const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').putImageData(img, 0, 0);
+  const s = {c, w, h, hx, hy}; curShapes.set(id, s); curShape = s; drawCursor();
+}
+
+const curEl = $('#cur'), curCtx = curEl.getContext('2d');
+function onCursorPos(d){
+  const dv = new DataView(d.buffer, d.byteOffset, d.length);   // [kind=2][u16 x][u16 y][u8 vis]
+  curNorm.x = dv.getUint16(1, true) / 65535; curNorm.y = dv.getUint16(3, true) / 65535; curNorm.vis = d[5];
+  drawCursor();
+}
+function drawCursor(){
+  if (!curShape || !curNorm.vis || !vw){ curEl.style.display = 'none'; return; }
+  const r = cv.getBoundingClientRect(), sc = r.width / vw;
+  const sr = stage.getBoundingClientRect();
+  if (curEl.width !== curShape.w || curEl.height !== curShape.h || curEl._id !== curShape){
+    curEl.width = curShape.w; curEl.height = curShape.h; curEl._id = curShape;
+    curCtx.clearRect(0, 0, curShape.w, curShape.h); curCtx.drawImage(curShape.c, 0, 0);
+  }
+  curEl.style.display = 'block';
+  curEl.style.width = (curShape.w * sc) + 'px'; curEl.style.height = (curShape.h * sc) + 'px';
+  curEl.style.left = (r.left - sr.left + curNorm.x * r.width - curShape.hx * sc) + 'px';
+  curEl.style.top = (r.top - sr.top + curNorm.y * r.height - curShape.hy * sc) + 'px';
+}
+
+// ---------------------------------------------------------------- quality
+function sendQuality(){
+  const dpr = devicePixelRatio || 1;
+  let maxW = 0, maxH = 0;
+  if (S.res === 0){ maxW = Math.min(3840, Math.round(Math.max(screen.width, screen.height) * dpr)); maxH = Math.min(2160, Math.round(Math.min(screen.width, screen.height) * dpr)); }
+  else if (S.res === 1920){ maxW = 1920; maxH = 1080; } else { maxW = 1280; maxH = 720; }
+  const flags = (S.fixed ? QF.FIXED : 0) | (S.audio ? 0 : QF.NO_AUDIO) | (S.awake ? QF.KEEP_AWAKE : 0);
+  const b = new Uint8Array(4 + 2 + 2 + 2 + 1 + 1 + 1 + 4); const v = new DataView(b.buffer);
+  v.setUint32(0, S.kbps * 1000, true); u16(v, 4, S.fps); u16(v, 6, maxW); u16(v, 8, maxH); b[10] = S.mode; b[11] = flags; b[12] = 1;   // 1 = H.264 only
+  v.setUint32(13, S.fixed ? S.kbps * 1000 : Math.min(S.kbps * 1000, 4000), true);
+  ctl(MSG.SET_QUALITY, b);
+}
+
+// ---------------------------------------------------------------- keyboard
+const SC = {Escape:[1,0],Digit1:[2,0],Digit2:[3,0],Digit3:[4,0],Digit4:[5,0],Digit5:[6,0],Digit6:[7,0],Digit7:[8,0],Digit8:[9,0],Digit9:[10,0],Digit0:[11,0],
+ Minus:[12,0],Equal:[13,0],Backspace:[14,0],Tab:[15,0],KeyQ:[16,0],KeyW:[17,0],KeyE:[18,0],KeyR:[19,0],KeyT:[20,0],KeyY:[21,0],KeyU:[22,0],KeyI:[23,0],KeyO:[24,0],KeyP:[25,0],
+ BracketLeft:[26,0],BracketRight:[27,0],Enter:[28,0],ControlLeft:[29,0],KeyA:[30,0],KeyS:[31,0],KeyD:[32,0],KeyF:[33,0],KeyG:[34,0],KeyH:[35,0],KeyJ:[36,0],KeyK:[37,0],KeyL:[38,0],
+ Semicolon:[39,0],Quote:[40,0],Backquote:[41,0],ShiftLeft:[42,0],Backslash:[43,0],KeyZ:[44,0],KeyX:[45,0],KeyC:[46,0],KeyV:[47,0],KeyB:[48,0],KeyN:[49,0],KeyM:[50,0],
+ Comma:[51,0],Period:[52,0],Slash:[53,0],ShiftRight:[54,0],NumpadMultiply:[55,0],AltLeft:[56,0],Space:[57,0],CapsLock:[58,0],
+ F1:[59,0],F2:[60,0],F3:[61,0],F4:[62,0],F5:[63,0],F6:[64,0],F7:[65,0],F8:[66,0],F9:[67,0],F10:[68,0],NumLock:[69,0],ScrollLock:[70,0],
+ Numpad7:[71,0],Numpad8:[72,0],Numpad9:[73,0],NumpadSubtract:[74,0],Numpad4:[75,0],Numpad5:[76,0],Numpad6:[77,0],NumpadAdd:[78,0],Numpad1:[79,0],Numpad2:[80,0],Numpad3:[81,0],
+ Numpad0:[82,0],NumpadDecimal:[83,0],IntlBackslash:[86,0],F11:[87,0],F12:[88,0],IntlRo:[115,0],IntlYen:[125,0],
+ NumpadEnter:[28,1],ControlRight:[29,1],NumpadDivide:[53,1],PrintScreen:[55,1],AltRight:[56,1],Home:[71,1],ArrowUp:[72,1],PageUp:[73,1],ArrowLeft:[75,1],ArrowRight:[77,1],
+ End:[79,1],ArrowDown:[80,1],PageDown:[81,1],Insert:[82,1],Delete:[83,1],MetaLeft:[91,1],MetaRight:[92,1],ContextMenu:[93,1]};
+const down = new Set();   // keys (by code) currently held on the PC
+function sendKey(code, isDown){
+  const s = SC[code]; if (!s) return;
+  const b = new Uint8Array(3); new DataView(b.buffer).setUint16(0, s[0], true); b[2] = (isDown ? 1 : 0) | (s[1] ? 2 : 0);
+  ctl(MSG.KEY, b);
+}
+function keyDown(code){ if (down.has(code)) return; down.add(code); sendKey(code, true); }
+function keyUp(code){ if (!down.has(code)) return; down.delete(code); sendKey(code, false); }
+function tapKey(code){ sendKey(code, true); sendKey(code, false); }
+function typeText(t){ if (t) ctl(MSG.TEXT, te.encode(t)); }
+
+const kbd = $('#kbd');
+function inStream(){ return !stage.classList.contains('hide') && authed; }
+function typing(e){ const t = e.target; return t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT') && t !== kbd; }
+
+addEventListener('keydown', e => {
+  if (!inStream() || typing(e)) return;
+  if (e.isComposing || e.keyCode === 229) return;
+  if (!e.code || !SC[e.code]){ return; }
+  // "text mode": printable keys go through the text box instead (so IMEs work), shortcuts still go as keys
+  if (S.text && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1){ if (document.activeElement !== kbd) kbd.focus(); return; }
+  e.preventDefault();
+  if (e.repeat){ sendKey(e.code, true); return; }
+  keyDown(e.code);
+}, true);
+addEventListener('keyup', e => {
+  if (!inStream() || typing(e)) return;
+  if (!e.code || !SC[e.code]) return;
+  if (S.text && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) return;
+  e.preventDefault();
+  keyUp(e.code);
+}, true);
+addEventListener('blur', () => { for (const k of Array.from(down)) keyUp(k); });
+
+// soft keyboard / IME: text arrives as input events
+kbd.addEventListener('beforeinput', e => {
+  if (e.isComposing) return;
+  if (e.inputType === 'deleteContentBackward'){ e.preventDefault(); tapKey('Backspace'); }
+  else if (e.inputType === 'deleteContentForward'){ e.preventDefault(); tapKey('Delete'); }
+  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph'){ e.preventDefault(); tapKey('Enter'); }
+  else if (e.inputType === 'insertText' && e.data){ e.preventDefault(); typeText(e.data); }
+});
+kbd.addEventListener('compositionend', e => { if (e.data) typeText(e.data); kbd.value = ''; });
+kbd.addEventListener('input', e => { if (!e.isComposing) kbd.value = ''; });
+kbd.addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode === 229) return;
+  // arrows, escape, tab... on the soft keyboard's accessory / hardware keys while the box has focus
+  if (SC[e.code] && (e.key.length > 1 || e.ctrlKey || e.altKey || e.metaKey) && e.key !== 'Backspace' && e.key !== 'Enter' && e.key !== 'Delete'){
+    e.preventDefault(); keyDown(e.code);
+  }
+});
+kbd.addEventListener('keyup', e => { if (down.has(e.code)) { e.preventDefault(); keyUp(e.code); } });
+
+// special keys bar
+const KEYROWS = [
+  [['Esc','Escape'],['Tab','Tab'],['Ctrl','ControlLeft','m'],['Alt','AltLeft','m'],['Shift','ShiftLeft','m'],['Win','MetaLeft','m'],['Del','Delete'],['⌫','Backspace'],['↵','Enter'],['空白','Space']],
+  [['←','ArrowLeft'],['↑','ArrowUp'],['↓','ArrowDown'],['→','ArrowRight'],['Home','Home'],['End','End'],['PgUp','PageUp'],['PgDn','PageDown'],['Ins','Insert'],['PrtSc','PrintScreen']],
+  [['F1','F1'],['F2','F2'],['F3','F3'],['F4','F4'],['F5','F5'],['F6','F6'],['F7','F7'],['F8','F8'],['F9','F9'],['F10','F10'],['F11','F11'],['F12','F12']],
+  [['全選','x:a'],['複製','x:c'],['貼上','x:v'],['剪下','x:x'],['復原','x:z'],['Alt+Tab','c:Tab+AltLeft'],['Win+D','c:KeyD+MetaLeft'],['Win+Tab','c:Tab+MetaLeft'],['Alt+F4','c:F4+AltLeft'],['工作管理員','c:Escape+ControlLeft+ShiftLeft']]
+];
+(function buildKeys(){
+  const box = $('#keys');
+  KEYROWS.forEach((row, ri) => {
+    row.forEach(([label, code, mod]) => {
+      const b = document.createElement('button'); b.textContent = label;
+      if (mod === 'm'){
+        b.onclick = () => { if (down.has(code)){ keyUp(code); b.classList.remove('on'); } else { keyDown(code); b.classList.add('on'); } };
+        b.dataset.code = code;
+      } else if (code.startsWith('x:')){   // Ctrl + letter
+        b.onclick = () => { const k = 'Key' + code.slice(2).toUpperCase(); const had = down.has('ControlLeft'); keyDown('ControlLeft'); tapKey(k); if (!had) keyUp('ControlLeft'); };
+      } else if (code.startsWith('c:')){   // combo: first is the key, rest are held modifiers
+        b.onclick = () => { const p = code.slice(2).split('+'); const k = p.shift(); const mods = p.filter(m => !down.has(m)); mods.forEach(keyDown); tapKey(k); mods.reverse().forEach(keyUp); };
+      } else {
+        b.onclick = () => { tapKey(code); releaseLatched(); };
+      }
+      box.appendChild(b);
+    });
+    const s = document.createElement('div'); s.className = 'sep'; box.appendChild(s);
+  });
+})();
+function releaseLatched(){
+  document.querySelectorAll('#keys button.on').forEach(b => { if (b.dataset.code){ keyUp(b.dataset.code); b.classList.remove('on'); } });
+}
+
+// ---------------------------------------------------------------- pointer: mouse / pen / touch
+const MBTN = [1, 3, 2, 4, 5];   // DOM button index -> RRC button (1 L, 2 R, 3 M, 4 X1, 5 X2)
+function absBytes(x, y){ const b = new Uint8Array(4); const v = new DataView(b.buffer); u16(v, 0, x); u16(v, 2, y); return b; }
+function toNorm(cx, cy){
+  const r = cv.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (cx - r.left) / r.width)), ny = Math.max(0, Math.min(1, (cy - r.top) / r.height));
+  return [Math.round(nx * 65535), Math.round(ny * 65535)];
+}
+let mAbs = null, mRel = {x:0, y:0};
+function moveAbs(cx, cy){ mAbs = toNorm(cx, cy); }
+function moveRel(dx, dy){ mRel.x += dx; mRel.y += dy; }
+function flushMouse(){
+  if (mAbs){ ctl(MSG.MABS, absBytes(mAbs[0], mAbs[1])); mAbs = null; }
+  if (mRel.x || mRel.y){
+    let dx = Math.round(mRel.x), dy = Math.round(mRel.y);
+    mRel.x -= dx; mRel.y -= dy;
+    while (dx || dy){   // MOUSE_REL carries s16
+      const sx = Math.max(-32000, Math.min(32000, dx)), sy = Math.max(-32000, Math.min(32000, dy));
+      const b = new Uint8Array(4); const v = new DataView(b.buffer); v.setInt16(0, sx, true); v.setInt16(2, sy, true); ctl(MSG.MREL, b);
+      dx -= sx; dy -= sy;
+    }
+  }
+}
+function btn(b, isDown){ flushMouse(); ctl(MSG.MBTN, new Uint8Array([b, isDown ? 1 : 0])); }
+function click(b){ btn(b, true); btn(b, false); }
+function wheel(v, h){
+  const b = new Uint8Array(4); const dv = new DataView(b.buffer);
+  dv.setInt16(0, Math.max(-32000, Math.min(32000, Math.round(v))), true); dv.setInt16(2, Math.max(-32000, Math.min(32000, Math.round(h))), true);
+  ctl(MSG.WHEEL, b);
+}
+
+const touches = new Map();    // pointerId -> {x,y,sx,sy,t}
+let g = null;                 // current gesture state
+let lastTap = {t:0, x:0, y:0};
+let held = 0;                 // mouse button held by a gesture
+
+stage.addEventListener('contextmenu', e => e.preventDefault());
+stage.addEventListener('pointerdown', onPointerDown);
+stage.addEventListener('pointermove', onPointerMove);
+stage.addEventListener('pointerup', onPointerUp);
+stage.addEventListener('pointercancel', onPointerUp);
+stage.addEventListener('wheel', e => {
+  if (!inStream()) return; e.preventDefault();
+  const k = e.deltaMode === 1 ? 40 : (e.deltaMode === 2 ? 400 : 1);
+  wheel(-e.deltaY * k * 1.2, e.deltaX * k * 1.2);
+}, {passive:false});
+// iPad Safari pinch / gesture events must not zoom the page
+['gesturestart', 'gesturechange', 'gestureend'].forEach(n => document.addEventListener(n, e => e.preventDefault()));
+document.addEventListener('touchmove', e => { if (inStream() && !e.target.closest('#panel,#keys')) e.preventDefault(); }, {passive:false});
+
+function onPointerDown(e){
+  if (!inStream()) return;
+  if (e.target.closest('#panel,#fab,#keys,#mbtns')) return;
+  try{ stage.setPointerCapture(e.pointerId); }catch(err){}
+  if (e.pointerType === 'mouse' || e.pointerType === 'pen'){
+    e.preventDefault(); moveAbs(e.clientX, e.clientY); flushMouse();
+    btn(MBTN[e.button] || 1, true); return;
+  }
+  e.preventDefault();
+  touches.set(e.pointerId, {x:e.clientX, y:e.clientY, sx:e.clientX, sy:e.clientY, t:performance.now(), moved:false});
+  if (touches.size === 1){
+    const now = performance.now();
+    g = {mode:'one', start:now, dragging:false, long:false, dtap: (now - lastTap.t) < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40, multi:false, maxN:1};
+    if (S.touch === 'direct' && !g.dtap){
+      g.timer = setTimeout(() => {   // long press = right click
+        if (!g || g.dragging || g.multi) return;
+        const t = touches.values().next().value; if (!t || t.moved) return;
+        g.long = true; moveAbs(t.x, t.y); flushMouse(); click(2); if (navigator.vibrate) navigator.vibrate(15);
+      }, 550);
+    }
+  } else if (g){
+    // second finger: cancel the one-finger action, switch to scroll / pinch
+    clearTimeout(g.timer);
+    if (g.dragging){ btn(held || 1, false); held = 0; g.dragging = false; }
+    g.multi = true; g.maxN = Math.max(g.maxN, touches.size); g.mode = 'two'; g.sd = null; g.scrolled = false; g.pinch = false;
+  }
+}
+
+function centroid(){ let x = 0, y = 0; for (const t of touches.values()){ x += t.x; y += t.y; } return {x:x / touches.size, y:y / touches.size}; }
+function spread(){ const a = Array.from(touches.values()); return a.length < 2 ? 0 : Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y); }
+
+function onPointerMove(e){
+  if (!inStream()) return;
+  if (e.pointerType === 'mouse' || e.pointerType === 'pen'){
+    if (e.target.closest('#panel,#fab,#keys,#mbtns')) return;
+    if (e.pointerType === 'pen' && !e.pressure && !e.buttons) return; moveAbs(e.clientX, e.clientY); return;
+  }
+  const t = touches.get(e.pointerId); if (!t || !g) return;
+  e.preventDefault();
+  const dx = e.clientX - t.x, dy = e.clientY - t.y;
+  const prevC = touches.size > 1 ? centroid() : null, prevS = spread();
+  t.x = e.clientX; t.y = e.clientY;
+  if (Math.hypot(e.clientX - t.sx, e.clientY - t.sy) > 8) t.moved = true;
+
+  if (g.multi && touches.size >= 2){
+    const c = centroid(), s = spread();
+    const cdx = c.x - prevC.x, cdy = c.y - prevC.y, ds = s - prevS;
+    if (g.sd === null) g.sd = {pinch:0, pan:0};
+    g.sd.pinch += Math.abs(ds); g.sd.pan += Math.hypot(cdx, cdy);
+    if (!g.pinch && !g.scrolled && (g.sd.pinch > 14 || g.sd.pan > 14)){ g.pinch = g.sd.pinch > g.sd.pan * 0.9; g.scrolled = !g.pinch; }
+    if (g.pinch){   // zoom the local view around the fingers, pan with them
+      const ns = Math.max(1, Math.min(6, view.s * (s / Math.max(1, prevS))));
+      const r = stage.getBoundingClientRect();
+      const fx = c.x - r.left - r.width / 2, fy = c.y - r.top - r.height / 2;
+      view.tx = (view.tx - fx) * (ns / view.s) + fx + cdx; view.ty = (view.ty - fy) * (ns / view.s) + fy + cdy;
+      view.s = ns; layout();
+    } else if (g.scrolled){
+      const k = S.natural ? 1 : -1;
+      g.accV = (g.accV || 0) + cdy * k * 3; g.accH = (g.accH || 0) + -cdx * k * 3;
+      wheel(g.accV, g.accH); g.accV = g.accH = 0;
+    }
+    return;
+  }
+  if (g.multi) return;
+
+  if (S.touch === 'direct'){
+    if (!g.dragging && t.moved && !g.long){
+      clearTimeout(g.timer);
+      g.dragging = true; held = 1; moveAbs(t.sx, t.sy); flushMouse(); btn(1, true);
+    }
+    if (g.dragging) moveAbs(t.x, t.y);
+  } else {   // trackpad
+    if (g.dtap && t.moved && !g.dragging){ g.dragging = true; held = 1; btn(1, true); }
+    const sp = S.speed / 10, v = Math.hypot(dx, dy);
+    const accel = sp * (1 + Math.min(1.6, v / 14));
+    moveRel(dx * accel, dy * accel);
+  }
+}
+
+function onPointerUp(e){
+  if (!inStream()) return;
+  if (e.pointerType === 'mouse' || e.pointerType === 'pen'){
+    flushMouse(); moveAbs(e.clientX, e.clientY); flushMouse(); btn(MBTN[e.button] || 1, false); return;
+  }
+  const t = touches.get(e.pointerId); touches.delete(e.pointerId);
+  if (!g || !t) return;
+  const now = performance.now(), short = now - g.start < 320;
+  if (g.multi){
+    // two-finger tap = right click (trackpad) ; three-finger tap = middle click
+    if (touches.size === 0){
+      if (!g.pinch && !g.scrolled && short && g.sd === null){
+        if (g.maxN === 2) { if (S.touch === 'pad') click(2); else { const c = t; moveAbs(c.x, c.y); flushMouse(); click(2); } }
+        else if (g.maxN >= 3) click(3);
+      }
+      g = null; held = 0;
+    }
+    return;
+  }
+  clearTimeout(g.timer);
+  if (g.dragging){ flushMouse(); btn(held || 1, false); held = 0; g = null; return; }
+  if (!g.long && !t.moved && short){
+    if (S.touch === 'direct'){ moveAbs(t.x, t.y); flushMouse(); click(1); }
+    else { flushMouse(); click(1); }
+    lastTap = {t:now, x:t.x, y:t.y};
+  }
+  g = null;
+}
+
+// on-screen mouse buttons (trackpad dragging aid)
+function holdButton(el, b){
+  el.addEventListener('pointerdown', e => { e.preventDefault(); try{ el.setPointerCapture(e.pointerId); }catch(err){} el.classList.add('down'); btn(b, true); });
+  const up = e => { if (el.classList.contains('down')){ el.classList.remove('down'); btn(b, false); } };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+}
+holdButton($('#mbL'), 1); holdButton($('#mbR'), 2);
+
+// ---------------------------------------------------------------- gamepads
+const padState = new Map();
+function pollPads(force){
+  if (!inStream() || !navigator.getGamepads) return;
+  const now = performance.now();
+  for (const gp of navigator.getGamepads()){
+    if (!gp || gp.index > 3) continue;
+    const idx = gp.index;
+    let st = padState.get(idx);
+    if (!st){ st = {seq:0, last:'', t:0, on:false}; padState.set(idx, st); }
+    if (!st.on){ st.on = true; ctl(MSG.PAD_ATTACH, new Uint8Array([idx, 1])); toast('手把 ' + (idx + 1) + ' 已連接'); }
+    const B = gp.buttons, A = gp.axes;
+    let bt = 0;
+    const m = [[0,0x1000],[1,0x2000],[2,0x4000],[3,0x8000],[4,0x0100],[5,0x0200],[8,0x0020],[9,0x0010],[10,0x0040],[11,0x0080],[12,0x0001],[13,0x0002],[14,0x0004],[15,0x0008]];
+    for (const [i, bit] of m) if (B[i] && B[i].pressed) bt |= bit;
+    const lt = Math.round(((B[6] && B[6].value) || 0) * 255), rt = Math.round(((B[7] && B[7].value) || 0) * 255);
+    const ax = i => Math.max(-32768, Math.min(32767, Math.round((A[i] || 0) * 32767)));
+    const key = [bt, lt, rt, ax(0), ax(1), ax(2), ax(3)].join(',');
+    if (key !== st.last || now - st.t > 250){
+      st.last = key; st.t = now; st.seq++;
+      const b = new Uint8Array(1 + 1 + 4 + 2 + 1 + 1 + 8); const v = new DataView(b.buffer);
+      b[0] = 1; b[1] = idx; v.setUint32(2, st.seq, true); v.setUint16(6, bt, true); b[8] = lt; b[9] = rt;
+      v.setInt16(10, ax(0), true); v.setInt16(12, -ax(1), true); v.setInt16(14, ax(2), true); v.setInt16(16, -ax(3), true);
+      if (!DRY) wsSend(0x12, b);
+    }
+  }
+}
+addEventListener('gamepaddisconnected', e => { const st = padState.get(e.gamepad.index); if (st){ padState.delete(e.gamepad.index); ctl(MSG.PAD_ATTACH, new Uint8Array([e.gamepad.index, 0])); } });
+
+// ---------------------------------------------------------------- clipboard / files (BULK stream)
+let upFiles = new Map();      // clipId -> [File]
+let pcClipFiles = new Map();  // clipId -> {files:[{size,path}]}
+let dl = new Map();           // key clip:index -> {chunks, got, size, path, next}
+function onBulk(m){
+  const dv = new DataView(m.buffer, m.byteOffset, m.length);
+  const type = dv.getUint16(0, true);
+  switch (type){
+    case BULK.CLIP_TEXT: {
+      const text = td.decode(m.subarray(6));
+      $('#pcClip').value = text;
+      toast('電腦的剪貼簿已更新');
+      break;
+    }
+    case BULK.CLIP_FILES: {
+      const id = dv.getUint32(2, true), mode = m[6], cnt = dv.getUint16(7, true);
+      if (mode === 2) break;
+      let p = 9; const files = [];
+      for (let i = 0; i < cnt; i++){
+        const size = Number(dv.getBigUint64(p, true)); p += 16; const isDir = m[p++]; const n = dv.getUint16(p, true); p += 2;
+        const path = td.decode(m.subarray(p, p + n)); p += n; files.push({size, path, isDir});
+      }
+      pcClipFiles.set(id, files);
+      if (mode === 1) files.forEach((f, i) => { if (!f.isDir) startDownload(id, i, f, true); });
+      else showPcFiles(id, files);
+      break;
+    }
+    case BULK.FILE_GET: {
+      const id = dv.getUint32(2, true), idx = dv.getUint32(6, true), off = Number(dv.getBigUint64(10, true)), len = dv.getUint32(18, true);
+      serveFile(id, idx, off, len);
+      break;
+    }
+    case BULK.FILE_DATA: {
+      const id = dv.getUint32(2, true), idx = dv.getUint32(6, true), off = Number(dv.getBigUint64(10, true));
+      const d = dl.get(id + ':' + idx); if (!d) break;
+      d.chunks.push(m.slice(18)); d.got += m.length - 18;
+      if (d.got >= d.size) finishDownload(id, idx, d);
+      else if (d.got >= d.asked){ askMore(id, idx, d); }
+      break;
+    }
+    case BULK.FILE_ERROR: { const d = dl.get(dv.getUint32(2, true) + ':' + dv.getUint32(6, true)); if (d){ toast('下載失敗：' + d.path); dl.delete(dv.getUint32(2, true) + ':' + dv.getUint32(6, true)); } break; }
+    case BULK.FILE_DONE: { const id = dv.getUint32(2, true); upFiles.delete(id); $('#upInfo').textContent = '已傳到電腦'; break; }
+    case BULK.FILE_CANCEL: cancelServe(dv.getUint32(2, true), dv.getUint32(6, true)); break;
+  }
+}
+
+// iPad -> PC: offer files (push); the PC pulls them in ranges
+function offerFiles(files){
+  const id = rand32() || 1; upFiles.set(id, files);
+  const parts = [];
+  const head = new Uint8Array(7); const hv = new DataView(head.buffer); hv.setUint32(0, id, true); head[4] = 1; hv.setUint16(5, files.length, true); parts.push(head);
+  for (const f of files){
+    const nm = te.encode(f.name.replace(/[\\/:]/g, '_')); const b = new Uint8Array(8 + 8 + 1 + 2 + nm.length); const v = new DataView(b.buffer);
+    v.setBigUint64(0, BigInt(f.size), true); v.setBigUint64(8, BigInt(Math.floor((f.lastModified || Date.now()) / 1000)), true); b[16] = 0; v.setUint16(17, nm.length, true); b.set(nm, 19); parts.push(b);
+  }
+  bulk(BULK.CLIP_FILES, concat(...parts));
+  $('#upInfo').textContent = '傳送中：' + files.map(f => f.name).join('、');
+}
+const serving = new Map();
+async function serveFile(id, idx, off, len){
+  const list = upFiles.get(id); const f = list && list[idx];
+  const key = id + ':' + idx;
+  if (!f){ const b = new Uint8Array(9); const v = new DataView(b.buffer); v.setUint32(0, id, true); v.setUint32(4, idx, true); b[8] = 1; bulk(BULK.FILE_ERROR, b); return; }
+  const tok = {}; serving.set(key, tok);
+  const CH = 60 * 1024; let pos = off, left = len;
+  while (left > 0 && serving.get(key) === tok && ws && ws.readyState === 1){
+    while (ws.bufferedAmount > 1 << 20) await new Promise(r => setTimeout(r, 15));
+    const n = Math.min(CH, left, Math.max(0, f.size - pos)); if (n <= 0) break;
+    const data = new Uint8Array(await f.slice(pos, pos + n).arrayBuffer());
+    const b = new Uint8Array(16 + data.length); const v = new DataView(b.buffer);
+    v.setUint32(0, id, true); v.setUint32(4, idx, true); v.setBigUint64(8, BigInt(pos), true); b.set(data, 16);
+    bulk(BULK.FILE_DATA, b); pos += n; left -= n;
+    if (list.sent === undefined) list.sent = 0; list.sent += n;
+    $('#upInfo').textContent = '傳送中… ' + Math.round(100 * Math.min(1, list.sent / Math.max(1, list.reduce((a, x) => a + x.size, 0)))) + '%';
+  }
+  if (serving.get(key) === tok) serving.delete(key);
+}
+function cancelServe(id, idx){ serving.delete(id + ':' + idx); }
+
+// PC -> iPad
+function showPcFiles(id, files){
+  const box = $('#downs');
+  files.forEach((f, i) => {
+    if (f.isDir) return;
+    const a = document.createElement('a'); a.href = '#'; a.textContent = '⬇ ' + f.path + '（' + fmtSize(f.size) + '）';
+    a.onclick = e => { e.preventDefault(); startDownload(id, i, f, false); };
+    box.prepend(a);
+  });
+  toast('電腦剪貼簿有 ' + files.length + ' 個檔案，在「檔案」區下載');
+}
+function fmtSize(n){ return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n > 1024 ? (n / 1024).toFixed(0) + ' KB' : n + ' B'; }
+function startDownload(id, idx, f, auto){
+  const key = id + ':' + idx; if (dl.has(key)) return;
+  const d = {chunks:[], got:0, asked:0, size:f.size, path:f.path, auto}; dl.set(key, d);
+  if (!f.size){ finishDownload(id, idx, d); return; }
+  askMore(id, idx, d);
+  toast('下載中：' + f.path);
+}
+function askMore(id, idx, d){
+  const n = Math.min(4 * 1048576, d.size - d.asked); if (n <= 0) return;
+  const b = new Uint8Array(20); const v = new DataView(b.buffer);
+  v.setUint32(0, id, true); v.setUint32(4, idx, true); v.setBigUint64(8, BigInt(d.asked), true); v.setUint32(16, n, true);
+  d.asked += n; bulk(BULK.FILE_GET, b);
+}
+function finishDownload(id, idx, d){
+  dl.delete(id + ':' + idx);
+  const blob = new Blob(d.chunks); const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = d.path.split('/').pop(); a.textContent = '💾 ' + d.path + '（' + fmtSize(d.size) + '）已下載，點這裡儲存';
+  $('#downs').prepend(a);
+  const done = new Uint8Array(4); new DataView(done.buffer).setUint32(0, id, true);
+  bulk(BULK.FILE_DONE, done);
+  toast('已收到：' + d.path);
+}
+
+$('#upFile').onchange = e => { const fs = Array.from(e.target.files || []); if (fs.length) offerFiles(fs); e.target.value = ''; };
+function sendClipText(t){ const b = concat(new Uint8Array(4), te.encode(t)); new DataView(b.buffer).setUint32(0, rand32(), true); bulk(BULK.CLIP_TEXT, b); }
+$('#bTypeTxt').onclick = () => { typeText($('#sendTxt').value); toast('已打字到電腦'); };
+$('#bClipTxt').onclick = () => { sendClipText($('#sendTxt').value); toast('已放進電腦剪貼簿'); };
+$('#bPaste').onclick = async () => {
+  try{ const t = await navigator.clipboard.readText(); if (t){ $('#sendTxt').value = t; sendClipText(t); toast('已把 iPad 剪貼簿送到電腦（可直接貼上）'); } else toast('iPad 剪貼簿是空的'); }
+  catch(e){ toast('請允許貼上，或直接貼進上面的文字框'); }
+};
+$('#bCopyPc').onclick = async () => { try{ await navigator.clipboard.writeText($('#pcClip').value); toast('已複製'); }catch(e){ $('#pcClip').select(); toast('請長按文字手動複製'); } };
+
+// ---------------------------------------------------------------- panel, floating button
+const panel = $('#panel'), fab = $('#fab');
+function openPanel(on){ panel.classList.toggle('on', on); }
+let fdrag = null;
+fab.addEventListener('pointerdown', e => { try{ fab.setPointerCapture(e.pointerId); }catch(err){} fdrag = {x:e.clientX, y:e.clientY, l:fab.offsetLeft, t:fab.offsetTop, moved:false}; e.preventDefault(); e.stopPropagation(); });
+fab.addEventListener('pointermove', e => {
+  if (!fdrag) return; const dx = e.clientX - fdrag.x, dy = e.clientY - fdrag.y;
+  if (Math.hypot(dx, dy) > 6) fdrag.moved = true;
+  if (fdrag.moved){ fab.style.left = Math.max(0, Math.min(stage.clientWidth - 48, fdrag.l + dx)) + 'px'; fab.style.top = Math.max(0, Math.min(stage.clientHeight - 48, fdrag.t + dy)) + 'px'; }
+});
+fab.addEventListener('pointerup', e => {
+  if (!fdrag) return;
+  if (fdrag.moved){ store.set('fab', [fab.offsetLeft / stage.clientWidth, fab.offsetTop / stage.clientHeight]); } else openPanel(!panel.classList.contains('on'));
+  fdrag = null;
+});
+function placeFab(){
+  const p = S.fab || [0.97, 0.45];
+  fab.style.left = Math.max(0, Math.min(stage.clientWidth - 48, p[0] * stage.clientWidth)) + 'px';
+  fab.style.top = Math.max(0, Math.min(stage.clientHeight - 48, p[1] * stage.clientHeight)) + 'px';
+}
+$('#pClose').onclick = () => openPanel(false);
+stage.addEventListener('pointerdown', e => { if (panel.classList.contains('on') && !e.target.closest('#panel,#fab')) openPanel(false); }, true);
+
+$('#bKbd').onclick = () => { openPanel(false); kbd.focus(); };
+$('#bKeys').onclick = () => { $('#keys').classList.toggle('hide'); openPanel(false); };
+$('#bFull').onclick = () => {
+  const el = document.documentElement;
+  try{ if (document.fullscreenElement) document.exitFullscreen(); else (el.requestFullscreen || el.webkitRequestFullscreen).call(el); }catch(e){}
+  openPanel(false);
+};
+$('#bReset').onclick = () => { view = {s:1, tx:0, ty:0}; layout(); openPanel(false); };
+$('#bBack').onclick = () => { wantOpen = false; try{ ws.close(); }catch(e){} showHome(); };
+
+function seg(sel, key, cb){
+  const el = $(sel);
+  const upd = () => el.querySelectorAll('button').forEach(b => b.classList.toggle('on', String(b.dataset.v) === String(S[key])));
+  el.querySelectorAll('button').forEach(b => b.onclick = () => { const v = b.dataset.v; S[key] = isNaN(v) ? v : Number(v); store.set(key, S[key]); upd(); cb && cb(); });
+  upd();
+}
+function sw(sel, key, cb){ const el = $(sel); el.checked = !!S[key]; el.onchange = () => { S[key] = el.checked; store.set(key, S[key]); cb && cb(); }; }
+seg('#segTouch', 'touch', () => { toast(S.touch === 'direct' ? '直接點擊模式' : '觸控板模式'); });
+seg('#segMode', 'mode', sendQuality); seg('#segFps', 'fps', sendQuality); seg('#segRes', 'res', sendQuality);
+sw('#oNat', 'natural'); sw('#oMb', 'mbtns', () => $('#mbtns').classList.toggle('hide', !S.mbtns));
+sw('#oFixed', 'fixed', sendQuality); sw('#oAwake', 'awake', sendQuality); sw('#oStats', 'stats');
+sw('#oText', 'text', () => { if (S.text) kbd.focus(); else kbd.blur(); });
+sw('#oAudio', 'audio', () => { sendQuality(); wsSend(0x15, [S.audio ? 1 : 0]); if (S.audio) audioInit(); });
+$('#mbtns').classList.toggle('hide', !S.mbtns);
+const rk = $('#rKbps'), vk = $('#vKbps'); rk.value = S.kbps; vk.textContent = S.kbps + ' Mbps';
+rk.oninput = () => { vk.textContent = rk.value + ' Mbps'; }; rk.onchange = () => { S.kbps = Number(rk.value); store.set('kbps', S.kbps); sendQuality(); };
+const rs = $('#rSpeed'); rs.value = S.speed; $('#sSpeed').textContent = (S.speed / 10).toFixed(1) + '×';
+rs.oninput = () => { S.speed = Number(rs.value); $('#sSpeed').textContent = (S.speed / 10).toFixed(1) + '×'; store.set('speed', S.speed); };
+const rv = $('#rVol'); rv.value = S.vol; rv.oninput = () => { S.vol = Number(rv.value); store.set('vol', S.vol); if (gain) gain.gain.value = S.vol / 100; };
+
+// ---------------------------------------------------------------- boot
+$('#rememberBox').querySelector('input').onchange = e => { if (!e.target.checked) store.set('pw', ''); };
+loadHello();
+loadPeers();
+if (qs.has('autoconnect')) { audioInit(); openSocket(); }
+</script>
+</body>
+</html>
