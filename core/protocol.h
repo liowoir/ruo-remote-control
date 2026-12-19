@@ -110,6 +110,8 @@ enum : uint16_t {
     MSG_CURSOR_USE = 21,    // h->c [u32 id]   switch to an already-sent shape
     MSG_SET_DISPLAY = 30,   // c->h [u8 display]
     MSG_CTRL_ALT_DEL = 42,  // c->h  press Ctrl+Alt+Del on the host (SendSAS through the SYSTEM secure-input service)
+    MSG_HOST_ACTION = 43,   // c->h [u8 HostAction]  rescue actions done by the host itself (work even if keys don't get through)
+    MSG_ACTION_RESULT = 44, // h->c [str16 message]  what MSG_HOST_ACTION did (shown as a toast)
     MSG_SET_QUALITY = 31,   // c->h [u32 maxKbps][u16 fps][u16 maxW][u16 maxH][u8 mode][u8 flags][u8 codecPref][u32 minKbps]  (live change)
     MSG_HOST_STATS = 32,    // h->c [u32 kbps][u16 encodeUs][u8 fecPercent]
     MSG_HOST_INFO = 33,     // h->c [str8 version][u8 remoteUpdateAllowed]
@@ -132,6 +134,8 @@ enum : uint8_t { QF_FIXED_BITRATE = 1,  // flags: don't adapt, always use maxKbp
                  QF_NO_VIDEO = 2,      // transfer-only connection (file send): no capture, no video
                  QF_NO_AUDIO = 4,      // don't send the host's sound
                  QF_KEEP_AWAKE = 8 };  // keep the host's screen from locking/sleeping while this client is connected
+// MSG_HOST_ACTION values
+enum : uint8_t { HA_TASK_MANAGER = 1, HA_KILL_FOREGROUND = 2 };
 // MSG_PHONE_KEY values
 enum : uint8_t { PK_BACK = 1, PK_HOME = 2, PK_RECENTS = 3, PK_NOTIFICATIONS = 4, PK_QUICK_SETTINGS = 5, PK_POWER_MENU = 6,
                  PK_LOCK = 7, PK_VOL_UP = 8, PK_VOL_DOWN = 9, PK_MUTE = 10 };

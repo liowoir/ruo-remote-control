@@ -147,6 +147,69 @@ static void RecomputeTargetKbps() {
     g_targetKbps = a && b ? std::min(a, b) : (a ? a : b);
 }
 
+// Rescue actions for a PC whose foreground program hangs (the client's paw menu -> 快速指令). Done by the host itself,
+// not as keystrokes, so they work even when the frozen full-screen program swallows every key.
+static std::string HostAction(uint32_t connId, uint8_t a) {
+    if (a == proto::HA_TASK_MANAGER) {
+        FLOG("client %u: open Task Manager", connId);
+        SHELLEXECUTEINFOW se{sizeof se};
+        se.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        se.lpFile = L"taskmgr.exe";
+        se.nShow = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&se)) {
+            FWARN("Task Manager: ShellExecuteEx failed (%lu)", GetLastError());
+            return "工作管理員開不起來（錯誤 " + std::to_string(GetLastError()) + "）";
+        }
+        return "已在遠端開啟工作管理員";
+    }
+    if (a == proto::HA_KILL_FOREGROUND) {
+        HWND fg = GetForegroundWindow();
+        if (!fg) return "遠端目前沒有前景視窗";
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        auto nameOf = [](DWORD p) {
+            std::wstring n;
+            if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p)) {
+                wchar_t exe[MAX_PATH];
+                DWORD len = MAX_PATH;
+                if (QueryFullProcessImageNameW(h, 0, exe, &len)) {
+                    n = exe;
+                    n = n.substr(n.find_last_of(L'\\') + 1);
+                }
+                CloseHandle(h);
+            }
+            return n;
+        };
+        std::wstring name = nameOf(pid);
+        // A hung window is shown through a "ghost" window owned by dwm.exe: find the real (hung) one behind it.
+        if (_wcsicmp(name.c_str(), L"dwm.exe") == 0) {
+            using GhostFn = HWND(WINAPI*)(HWND);
+            auto f = (GhostFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "HungWindowFromGhostWindow");
+            if (HWND real = f ? f(fg) : nullptr) {
+                GetWindowThreadProcessId(real, &pid);
+                name = nameOf(pid);
+            }
+        }
+        static const wchar_t* kNever[] = {L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"lsass.exe", L"services.exe",
+                                          L"smss.exe", L"wininit.exe", L"explorer.exe", L"System"};
+        for (auto n : kNever)
+            if (_wcsicmp(name.c_str(), n) == 0 || name.empty())
+                return "前景是系統程式（" + win::Utf8(name.empty() ? L"未知" : name) + "），不能強制關閉";
+        if (pid == GetCurrentProcessId()) return "前景是 RRC 自己，不關閉";
+        FLOG("client %u: force-close the foreground program %s (pid %lu)", connId, win::Utf8(name).c_str(), pid);
+        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+        bool ok = h && TerminateProcess(h, 1);
+        DWORD err = GetLastError();
+        if (h) CloseHandle(h);
+        if (!ok) {
+            FWARN("force-close %s failed (%lu)", win::Utf8(name).c_str(), err);
+            return "關不掉 " + win::Utf8(name) + "（錯誤 " + std::to_string(err) + "）";
+        }
+        return "已強制關閉 " + win::Utf8(name);
+    }
+    return "這台主機不認得這個指令（請更新 RRC）";
+}
+
 static void SendConfig(uint32_t connId, bool hevc, int w, int h, int fps, int display) {
     auto displays = EnumDisplays();
     Writer m;
@@ -1184,6 +1247,15 @@ static void OnMessage(uint32_t connId, uint8_t stream, const uint8_t* m, size_t 
     case proto::MSG_GAMEPAD_ATTACH: {
         uint8_t pad = r.U8(), on = r.U8();
         if (r.ok()) g_pads.Attach(connId, pad, on != 0);
+        break;
+    }
+    case proto::MSG_HOST_ACTION: {
+        uint8_t a = r.U8();
+        if (!r.ok()) break;
+        std::string msg = HostAction(connId, a);
+        Writer m;
+        m.U16(proto::MSG_ACTION_RESULT).Str16(msg);
+        g_host.SendMessage(connId, proto::STREAM_CONTROL, m);
         break;
     }
     case proto::MSG_CTRL_ALT_DEL:

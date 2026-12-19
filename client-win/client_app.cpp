@@ -809,7 +809,27 @@ bool HotKey(Session* s, DWORD vk) {
 // picture; a click opens a menu with the session's settings. Its place is remembered as a fraction of the picture.
 
 constexpr int kFabSize = 44;
-enum { FAB_KEEP = 1, FAB_STATS, FAB_FULL, FAB_MOUSE, FAB_SETTINGS, FAB_DISC, FAB_NOWIN, FAB_PK0 = 50, FAB_DISP0 = 100 };
+enum { FAB_KEEP = 1, FAB_STATS, FAB_FULL, FAB_MOUSE, FAB_SETTINGS, FAB_DISC, FAB_NOWIN, FAB_PK0 = 50, FAB_QK0 = 70, FAB_DISP0 = 100 };
+
+// 快速指令 (PC hosts). Host actions are done by the remote RRC itself; the rest are key combos sent as keystrokes.
+struct QuickCmd {
+    const wchar_t* text;
+    uint8_t hostAction;          // proto::HA_*, or 0 = key combo
+    uint16_t keys[3];            // scancodes, 0x100 bit = extended key; pressed in order, released in reverse
+};
+const QuickCmd kQuick[] = {
+    {L"開啟工作管理員（由遠端直接開啟）", proto::HA_TASK_MANAGER, {}},
+    {L"強制關閉遠端前景程式…（當機時用）", proto::HA_KILL_FOREGROUND, {}},
+    {L"Ctrl＋Alt＋Del", 0xFF, {}},
+    {nullptr, 0, {}},
+    {L"Ctrl＋Shift＋Esc（工作管理員快捷鍵）", 0, {0x1D, 0x2A, 0x01}},
+    {L"Alt＋Tab（切換視窗）", 0, {0x38, 0x0F}},
+    {L"Alt＋F4（關閉視窗）", 0, {0x38, 0x3E}},
+    {L"Esc", 0, {0x01}},
+    {L"Windows 鍵", 0, {0x15B}},
+    {L"Win＋D（顯示桌面）", 0, {0x15B, 0x20}},
+    {L"Win＋R（執行）", 0, {0x15B, 0x13}},
+};
 
 void PlaceFab(Session* s) {
     if (!s || !s->fab || !s->wnd) return;
@@ -860,6 +880,12 @@ void FabMenu(Session* s) {
                                                               {proto::PK_VOL_DOWN, L"手機音量－"}};
         for (auto& [k, text] : kKeys) AppendMenuW(m, MF_STRING, FAB_PK0 + k, text);
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    } else {
+        HMENU q = CreatePopupMenu();
+        for (int i = 0; i < (int)(sizeof kQuick / sizeof kQuick[0]); i++)
+            AppendMenuW(q, kQuick[i].text ? MF_STRING : MF_SEPARATOR, kQuick[i].text ? FAB_QK0 + i : 0, kQuick[i].text);
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)q, L"快速指令");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     }
     AppendMenuW(m, MF_STRING | (s->keepAwake ? MF_CHECKED : 0), FAB_KEEP, L"鎖定畫面睡眠（遠端不因閒置鎖定／睡眠）");
     if (!s->isPhone)
@@ -890,7 +916,28 @@ void FabMenu(Session* s) {
     case FAB_SETTINGS: OpenSettings(s->wnd); break;
     case FAB_DISC: PostMessageW(s->wnd, WM_CLOSE, 0, 0); break;
     default:
-        if (cmd >= FAB_PK0 && cmd < FAB_DISP0) {
+        if (cmd >= FAB_QK0 && cmd < FAB_DISP0) {
+            const QuickCmd& q = kQuick[cmd - FAB_QK0];
+            if (q.hostAction == 0xFF) {
+                Writer w;
+                w.U16(proto::MSG_CTRL_ALT_DEL);
+                s->ep.SendMessage(proto::STREAM_CONTROL, w);
+                Toast(s, L"已送出 Ctrl＋Alt＋Del");
+            } else if (q.hostAction) {
+                if (q.hostAction == proto::HA_KILL_FOREGROUND &&
+                    MessageBoxW(s->wnd, L"強制關閉遠端目前在最前面的程式？\n\n它沒存檔的資料會遺失。系統程式和桌面（檔案總管）不會被關閉。",
+                                L"強制關閉前景程式", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK)
+                    break;
+                Writer w;
+                w.U16(proto::MSG_HOST_ACTION).U8(q.hostAction);
+                s->ep.SendMessage(proto::STREAM_CONTROL, w);
+            } else {
+                int n = 0;
+                while (n < 3 && q.keys[n]) n++;
+                for (int i = 0; i < n; i++) SendKey(s, q.keys[i] & 0xFF, (q.keys[i] & 0x100) != 0, true);
+                for (int i = n - 1; i >= 0; i--) SendKey(s, q.keys[i] & 0xFF, (q.keys[i] & 0x100) != 0, false);
+            }
+        } else if (cmd >= FAB_PK0 && cmd < FAB_DISP0) {
             Writer w;
             w.U16(proto::MSG_PHONE_KEY).U8((uint8_t)(cmd - FAB_PK0));
             s->ep.SendMessage(proto::STREAM_CONTROL, w);
@@ -1164,6 +1211,12 @@ void OnControl(Session* s, const std::vector<uint8_t>& msg) {
         bool slow = r.U8() != 0;
         if (slow != s->slowInput) FLOG("[%s] host input mode: %s", s->name.c_str(), slow ? "slow PC (moves <=250 Hz)" : "direct (every move)");
         s->slowInput = slow;
+        break;
+    }
+    case proto::MSG_ACTION_RESULT: {
+        std::string text = r.Str16();
+        FLOG("[%s] quick command: %s", s->name.c_str(), text.c_str());
+        Toast(s, win::Wide(text));
         break;
     }
     case proto::MSG_HOST_STALL: {
