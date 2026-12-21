@@ -59,7 +59,7 @@ enum {
     IDS_FPS = 200, IDS_RES, IDS_MBPS, IDS_FIXED, IDS_MODE, IDS_CODEC, IDS_CLIPSEND, IDS_CLIPRECV, IDS_SYSKEYS, IDS_AUDIO, IDS_APPLY, IDS_CLOSE, IDS_NAME,
     IDS_INBOX, IDS_INBOX_PICK, IDS_INBOX_DEFAULT, IDS_INBOX_OPEN, IDS_AUTOSTART, IDS_SHARE2, IDS_ALLOWUPD, IDS_STATUS, IDS_CHECKUPD, IDS_MINMBPS, IDS_GHTOKEN, IDS_GHSAVE,
     IDS_GHLABEL, IDS_GSTATUS, IDS_GSIGNIN, IDS_GOWNER, IDS_SECUREUAC,
-    IDS_HK_FULL, IDS_HK_MOUSE, IDS_HK_STATS, IDS_HK_DISP, IDS_HK_SET, IDS_HK_DISC, IDS_ALLOWPC, IDS_ALLOWMOBILE,
+    IDS_HK_FULL, IDS_HK_MOUSE, IDS_HK_STATS, IDS_HK_DISP, IDS_HK_SET, IDS_HK_DISC, IDS_ALLOWPC, IDS_ALLOWMOBILE, IDS_MULTIWIN,
 };
 
 // ---------------------------------------------------------------- settings
@@ -74,6 +74,7 @@ struct Settings {
     bool clipSend = true, clipRecv = true;
     bool sysKeys = true;  // Alt+Tab / Win / Ctrl+Esc go to the remote while its window is in front
     bool audio = true;    // play the remote PC's sound
+    bool multiWindow = false;  // allow several windows to the same PC (off: 連線 again brings the open one forward)
     int minMbps = 20;     // adaptive bitrate never goes below this
     // Ctrl+Alt+Shift+<letter> shortcuts. This is a setting of the PC you're sitting at (the one running the
     // keyboard hook below), not of whatever host you're connected to -- every remote session on this PC shares it.
@@ -203,6 +204,7 @@ void LoadSettings() {
     g_set.clipRecv = num("clip_recv", 1) != 0;
     g_set.sysKeys = num("sys_keys", 1) != 0;
     g_set.audio = num("audio", 1) != 0;
+    g_set.multiWindow = num("multi_window", 0) != 0;
     g_set.minMbps = std::clamp(num("min_mbps", 20), 0, 1000);
     auto key = [&](const char* k, wchar_t def) {
         if (!g_ini.count(k) || g_ini[k].empty()) return def;
@@ -241,6 +243,7 @@ void SaveSettings() {
     g_ini["clip_recv"] = g_set.clipRecv ? "1" : "0";
     g_ini["sys_keys"] = g_set.sysKeys ? "1" : "0";
     g_ini["audio"] = g_set.audio ? "1" : "0";
+    g_ini["multi_window"] = g_set.multiWindow ? "1" : "0";
     g_ini["min_mbps"] = std::to_string(g_set.minMbps);
     g_ini["hotkey_fullscreen"] = std::string(1, (char)g_set.hkFullscreen);
     g_ini["hotkey_mouse"] = std::string(1, (char)g_set.hkMouse);
@@ -1784,14 +1787,31 @@ void StartConnect() {
     win::SaveIni(g_iniPath, g_ini);
     std::string name;
     ConnectTarget t = MakeTarget(target, &name);
-    // Already viewing (or connecting to) it: just bring that window forward.
-    {
-        std::lock_guard<std::mutex> lk(g_sessMu);
-        for (auto& [id, s] : g_sessions)
-            if (!s->transferOnly && SameTarget(s->target, t)) {
-                if (s->wnd) SetForegroundWindow(s->wnd);
-                return;
-            }
+    // Already viewing (or connecting to) it: just bring that window forward -- unless the user allows several
+    // windows to one PC. Same PC = same identity key, whether it was typed as an ID, an IP or IP:port.
+    if (!g_set.multiWindow) {
+        auto norm = [](std::string a) { return a.empty() || a.find(':') != std::string::npos ? a : a + ":" + std::to_string(proto::kHostPort); };
+        std::string ident = t.hasPinnedKey ? Hex(t.pinnedKey, 32) : "";
+        for (auto& f : g_found)
+            if (ident.empty() && ((!t.hostId.empty() && f.hostId == t.hostId) || (!t.direct.empty() && f.addr.Str() == norm(t.direct))))
+                ident = Hex(f.identity, 32);
+        HWND show = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_sessMu);
+            for (auto& [id, s] : g_sessions)
+                if (!s->transferOnly && !s->monitorOnly && !s->closing && s->wnd &&
+                    (SameTarget(s->target, t) || (!ident.empty() && s->hostIdentity == ident) ||
+                     (!t.direct.empty() && norm(s->target.direct) == norm(t.direct)))) {
+                    show = s->wnd;
+                    break;
+                }
+        }
+        if (show) {
+            if (IsIconic(show)) ShowWindow(show, SW_RESTORE);
+            SetForegroundWindow(show);
+            SetStatus(L"已經開著這台的視窗，已叫到最前面（要同時開多個，請到設定打開「同一台電腦可以開多個視窗」）");
+            return;
+        }
     }
     t.password = win::Utf8(GetText(IDC_PASSWORD));
     t.rememberDevice = IsDlgButtonChecked(g_launcher, IDC_REMEMBER) == BST_CHECKED;
@@ -3081,6 +3101,7 @@ void LoadSettingsPage() {
     CheckDlgButton(h, IDS_CLIPRECV, g_set.clipRecv ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(h, IDS_SYSKEYS, g_set.sysKeys ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(h, IDS_AUDIO, g_set.audio ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(h, IDS_MULTIWIN, g_set.multiWindow ? BST_CHECKED : BST_UNCHECKED);
     SetDlgItemTextW(h, IDS_HK_FULL, std::wstring(1, g_set.hkFullscreen).c_str());
     SetDlgItemTextW(h, IDS_HK_MOUSE, std::wstring(1, g_set.hkMouse).c_str());
     SetDlgItemTextW(h, IDS_HK_STATS, std::wstring(1, g_set.hkStats).c_str());
@@ -3146,6 +3167,7 @@ LRESULT CALLBACK SettingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_set.clipRecv = IsDlgButtonChecked(h, IDS_CLIPRECV) == BST_CHECKED;
             g_set.sysKeys = IsDlgButtonChecked(h, IDS_SYSKEYS) == BST_CHECKED;
             g_set.audio = IsDlgButtonChecked(h, IDS_AUDIO) == BST_CHECKED;
+            g_set.multiWindow = IsDlgButtonChecked(h, IDS_MULTIWIN) == BST_CHECKED;
             // Ctrl+Alt+Shift+<letter>: one letter per box, A-Z/0-9 only, no two actions sharing one letter -- a
             // duplicate leaves every one of these untouched rather than silently picking something for the user.
             bool hkDup = false;
@@ -3352,22 +3374,24 @@ void CreateSettingsPage(int top) {
     make(L"STATIC", L"── 剪貼簿 ──", 0, L, 258, 440, 22, 0);
     make(L"BUTTON", L"本機 → 遠端（這台複製的文字/檔案可以在遠端貼上）", BS_AUTOCHECKBOX | WS_TABSTOP, L, 284, 450, 24, IDS_CLIPSEND);
     make(L"BUTTON", L"遠端 → 本機（遠端複製的文字/檔案可以在這台貼上）", BS_AUTOCHECKBOX | WS_TABSTOP, L, 310, 450, 24, IDS_CLIPRECV);
-    make(L"STATIC", L"── 鍵盤與聲音 ──", 0, L, 352, 440, 22, 0);
-    make(L"BUTTON", L"Alt+Tab、Win 鍵、Ctrl+Esc 送到遠端（關閉時只有全螢幕才送）", BS_AUTOCHECKBOX | WS_TABSTOP, L, 378, 460, 24,
+    make(L"STATIC", L"── 鍵盤、聲音與視窗 ──", 0, L, 340, 440, 22, 0);
+    make(L"BUTTON", L"Alt+Tab、Win 鍵、Ctrl+Esc 送到遠端（關閉時只有全螢幕才送）", BS_AUTOCHECKBOX | WS_TABSTOP, L, 364, 460, 24,
          IDS_SYSKEYS);
-    make(L"BUTTON", L"播放遠端的聲音（同時開多台時，播放最前面那台）", BS_AUTOCHECKBOX | WS_TABSTOP, L, 404, 460, 24, IDS_AUDIO);
-    make(L"STATIC", L"── 快捷鍵（Ctrl+Alt+Shift + 字母；這是這台電腦的設定，跟連去哪台無關）──", 0, L, 432, 470, 22, 0);
+    make(L"BUTTON", L"播放遠端的聲音（同時開多台時，播放最前面那台）", BS_AUTOCHECKBOX | WS_TABSTOP, L, 390, 460, 24, IDS_AUDIO);
+    make(L"BUTTON", L"同一台電腦可以開多個視窗（關閉時：再按連線會叫出已開的視窗）", BS_AUTOCHECKBOX | WS_TABSTOP, L, 416, 470, 24,
+         IDS_MULTIWIN);
+    make(L"STATIC", L"── 快捷鍵（Ctrl+Alt+Shift + 字母；這是這台電腦的設定，跟連去哪台無關）──", 0, L, 444, 470, 22, 0);
     auto hkbox = [&](int id, int x, int y, const wchar_t* label) {
         make(L"STATIC", label, 0, x, y + 4, 100, 22, 0);
         HWND c = make(L"EDIT", L"", ES_AUTOHSCROLL | ES_UPPERCASE | WS_BORDER | WS_TABSTOP, x + 104, y, 34, 26, id);
         SendMessageW(c, EM_SETLIMITTEXT, 1, 0);
     };
-    hkbox(IDS_HK_FULL, L, 460, L"全螢幕：");
-    hkbox(IDS_HK_MOUSE, L + 150, 460, L"放開滑鼠：");
-    hkbox(IDS_HK_STATS, L + 300, 460, L"顯示資訊：");
-    hkbox(IDS_HK_DISP, L, 488, L"切換螢幕：");
-    hkbox(IDS_HK_SET, L + 150, 488, L"開啟設定：");
-    hkbox(IDS_HK_DISC, L + 300, 488, L"強制中斷：");
+    hkbox(IDS_HK_FULL, L, 468, L"全螢幕：");
+    hkbox(IDS_HK_MOUSE, L + 150, 468, L"放開滑鼠：");
+    hkbox(IDS_HK_STATS, L + 300, 468, L"顯示資訊：");
+    hkbox(IDS_HK_DISP, L, 496, L"切換螢幕：");
+    hkbox(IDS_HK_SET, L + 150, 496, L"開啟設定：");
+    hkbox(IDS_HK_DISC, L + 300, 496, L"強制中斷：");
     make(L"BUTTON", L"套用", BS_DEFPUSHBUTTON | WS_TABSTOP, L, 532, 96, 32, IDS_APPLY);
     make(L"BUTTON", L"還原", WS_TABSTOP, L + 104, 532, 96, 32, IDS_CLOSE);
     make(L"STATIC", L"上面的設定按「套用」後生效；右邊「這台電腦」的選項改了就立即生效", 0, L, 574, 900, 22, IDS_STATUS);
