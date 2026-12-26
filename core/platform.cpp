@@ -55,7 +55,8 @@ uint64_t NowUs() {
 
 void RandomBytes(void* p, size_t n) {
 #ifdef _WIN32
-    BCryptGenRandom(nullptr, (PUCHAR)p, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    // Never go on with predictable keys.
+    if (BCryptGenRandom(nullptr, (PUCHAR)p, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) abort();
 #elif defined(__ANDROID__) || defined(__APPLE__)
     arc4random_buf(p, n);  // bionic / Apple libc: kernel-seeded CSPRNG (Apple has no getrandom)
 #else
@@ -231,6 +232,12 @@ bool OnLocalSubnet(uint32_t ip) {
         if (UsableIp(ifIp) && mask && (ip & mask) == (ifIp & mask)) hit = true;
     });
     return hit;
+}
+
+bool IsPrivateIp(uint32_t ip) {
+    const uint8_t* b = (const uint8_t*)&ip;
+    return b[0] == 127 || b[0] == 10 || (b[0] == 172 && (b[1] & 0xf0) == 16) || (b[0] == 192 && b[1] == 168) ||
+           (b[0] == 169 && b[1] == 254) || (b[0] == 100 && (b[1] & 0xc0) == 64);
 }
 
 bool NetInit() {

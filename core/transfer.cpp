@@ -59,7 +59,8 @@ int64_t RemoteFileReader::Read(uint64_t offset, uint8_t* out, size_t n, int time
 
 void RemoteFileReader::OnData(uint64_t offset, const uint8_t* p, size_t n) {
     std::lock_guard<std::mutex> lk(mu_);
-    if (offset != bufStart_ + buf_.size()) return;  // stale data from before a seek
+    if (offset != bufStart_ + buf_.size() || offset >= requestedEnd_) return;  // stale data from before a seek
+    n = (size_t)std::min<uint64_t>(n, requestedEnd_ - offset);                // never more than was asked for
     buf_.insert(buf_.end(), p, p + n);
     cv_.notify_all();
 }
@@ -233,6 +234,7 @@ void Transfer::OnMessage(const uint8_t* m, size_t n) {
         if (!r.ok()) return;
         {
             std::lock_guard<std::mutex> lk(mu_);
+            if (reqs_.size() >= 4096) return;  // a sane receiver has a handful open
             q.id = nextReqId_++;
             reqs_.push_back(q);
         }
@@ -282,9 +284,8 @@ void Transfer::Worker() {
         std::function<int64_t(uint64_t, uint8_t*, size_t)> read;
         {
             std::unique_lock<std::mutex> lk(mu_);
-            cv_.wait_for(lk, std::chrono::milliseconds(5), [&] { return stop_ || !reqs_.empty(); });
+            cv_.wait(lk, [&] { return stop_ || !reqs_.empty(); });
             if (stop_) return;
-            if (reqs_.empty()) continue;
             q = reqs_.front();
             auto it = offers_.find(q.clip);
             if (it != offers_.end() && q.index < it->second.size()) read = it->second[q.index].read;

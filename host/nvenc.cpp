@@ -11,7 +11,7 @@ static bool g_loaded = false;
 
 static bool LoadApi() {
     if (g_loaded) return true;
-    HMODULE lib = LoadLibraryW(L"nvEncodeAPI64.dll");
+    HMODULE lib = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!lib) return false;
     using GetMax = NVENCSTATUS(NVENCAPI*)(uint32_t*);
     using Create = NVENCSTATUS(NVENCAPI*)(NV_ENCODE_API_FUNCTION_LIST*);

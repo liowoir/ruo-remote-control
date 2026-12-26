@@ -15,7 +15,7 @@
 #include <shellapi.h>
 #include <cwchar>
 
-const char* kFluxVersion = "0.9.55";
+const char* kFluxVersion = "0.9.56";
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     int argc = 0;

@@ -139,11 +139,13 @@ void Connection::SendMessage(uint8_t stream, const void* p, size_t n) {
 bool Connection::OnSealed(const uint8_t* pkt, size_t n, const Path& from, uint64_t now) {
     uint8_t ch;
     uint8_t pl[proto::kMaxDatagram];
-    int len = box_.Open(pkt, n, &ch, pl);
+    bool newest = false;
+    int len = box_.Open(pkt, n, &ch, pl, &newest);
     if (len < 0) return false;
     lastRecvUs_ = now;
-    {
-        // Roaming: authenticated traffic from a new address (phone switched Wi-Fi -> 4G) moves the path.
+    if (newest) {
+        // Roaming: authenticated traffic from a new address (phone switched Wi-Fi -> 4G) moves the path. Only the
+        // newest packet counts: an old one, delayed or passed on by somebody else, must not move it back.
         std::lock_guard<std::mutex> lk(pathMu_);
         if (!(path_ == from)) {
             FLOG("connection %u moved %s -> %s", id_, path_.Str().c_str(), from.Str().c_str());

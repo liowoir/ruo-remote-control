@@ -110,7 +110,18 @@ JNIEXPORT jboolean JNICALL Java_com_flux_app_Native_hostStart(JNIEnv* e, jclass 
     cb.addTrusted = [](const uint8_t*, const std::string&) {};
     cb.onClientJoined = [](const HostEndpoint::ClientInfo& ci) {
         JNIEnv* env = HEnv();
-        jstring n = env->NewStringUTF(ci.name.c_str());
+        // The name comes from the other side: NewStringUTF aborts the app on bytes that are not valid (modified) UTF-8.
+        std::string safe;
+        for (size_t i = 0; i < ci.name.size();) {
+            unsigned char c = (unsigned char)ci.name[i];
+            size_t len = c >= 0x20 && c < 0x7f ? 1 : c >= 0xc2 && c < 0xe0 ? 2 : c >= 0xe0 && c < 0xf0 ? 3 : 0;
+            bool ok = len && i + len <= ci.name.size();
+            for (size_t k = 1; ok && k < len; k++) ok = ((unsigned char)ci.name[i + k] & 0xc0) == 0x80;
+            if (ok) safe.append(ci.name, i, len);
+            else safe += '?';
+            i += ok ? len : 1;
+        }
+        jstring n = env->NewStringUTF(safe.c_str());
         env->CallStaticVoidMethod(g_hcls, m_hClient, (jint)ci.connId, n, (jboolean)((ci.caps.flags & proto::QF_NO_VIDEO) == 0));
         env->DeleteLocalRef(n);
         if (env->ExceptionCheck()) env->ExceptionClear();

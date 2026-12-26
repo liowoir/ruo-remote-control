@@ -26,7 +26,7 @@ std::string OwnerHash(const std::string& sub);
 // pulls certificates / revocations into the cache. Returns false on a network error (the cache still works).
 bool Refresh(std::wstring* err);
 
-// Asks the account's controllers to approve this device. Returns the 6-digit code to show ("" if signed control is
+// Asks the account's controllers to approve this device. Returns the code to show ("" if signed control is
 // not on here, or on error). The code only proves WHICH device asks. Idempotent: same request -> same note/code.
 std::string Request(uint8_t kind, const uint8_t subject[32], const uint8_t host[32], const std::string& name, std::wstring* err);
 // The code of this PC's own open request ("" if none / already approved).

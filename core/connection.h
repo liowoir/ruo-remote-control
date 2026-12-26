@@ -43,6 +43,10 @@ public:
     Connection(Transport* tr, bool isHost, uint32_t connId, const uint8_t sendKey[32], const uint8_t recvKey[32], const Path& path);
     ~Connection();
     void SetCallbacks(Callbacks cb) { cb_ = std::move(cb); }
+    // Host side: a peer that has not logged in yet may only make us buffer what a login message needs.
+    void SetLoggedIn(bool yes) {
+        for (auto& s : streams_) s->SetReceiveLimits(yes ? 64u << 20 : 128u << 10, yes ? 16384 : 256);
+    }
 
     void Send(uint8_t channel, const void* p, size_t n);  // sealed and sent now
     void SendPaced(uint8_t channel, std::vector<uint8_t> payload);

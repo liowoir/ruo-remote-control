@@ -68,6 +68,7 @@ private:
         uint8_t op = 2;  // WebSocket opcode (2 = binary, 9 = ping, 8 = close)
     };
     struct Client {
+        ~Client();  // the sound decoder goes with the last user of the client
         uint32_t id = 0;
         uintptr_t sock = ~(uintptr_t)0;
         std::string user, remote;

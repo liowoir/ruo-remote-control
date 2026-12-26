@@ -15,6 +15,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -64,8 +65,9 @@ struct RootNote {
     bool Valid() const;
 };
 
-// Six-digit code both screens show while a new device waits for approval: binds the request (kind, keys) to the
-// root key the asking device sees. Equal codes = nobody swapped the request or the root.
+// Code both screens show while a new device waits for approval, "123 456 7K3M QX9D": binds the request (kind, keys) to
+// the root key the asking device sees. Equal codes = nobody swapped the request or the root. The six digits alone (all
+// that versions before 0.9.56 show) could be matched by trying about a million keys; the eight letters add 40 bits.
 std::string ApprovalCode(uint8_t kind, const uint8_t subject[32], const uint8_t host[32], const uint8_t root[32]);
 
 class Store {
@@ -78,11 +80,16 @@ public:
     // Returns true if it was new.
     bool Add(const Cert& c);
     bool AddRevoke(const Revoke& r);
-    // Is `subject` validly certified for `role` (chain up to the pinned root, not revoked)?
+    // Is `subject` validly certified for `role` (chain up to the pinned root, not revoked)? A revocation counts when
+    // its issuer is the root or a controller that is valid without the revoked device: nobody can revoke whoever
+    // approved them, and two controllers revoking each other are both out.
     bool Valid(const uint8_t subject[32], uint8_t role) const;
     bool ValidHex(const std::string& subjectHex, uint8_t role) const;
     std::vector<Cert> All() const;
     std::vector<Revoke> Revokes() const;
+    // Drops everything no chain from the root leads to: whoever can write the account's folder could otherwise fill
+    // the cache with worthless entries. (Without a root nothing is dropped.)
+    void Prune();
     // Name of a valid certificate (or "").
     std::string Name(const uint8_t subject[32], uint8_t role) const;
 
@@ -93,11 +100,16 @@ public:
     void Load(const std::string& text);
 
 private:
-    bool ValidDepth(const uint8_t subject[32], uint8_t role, int depth) const;
+    using Path = std::vector<std::string>;  // Key()s being checked right now
+    const Cert* ValidCert(const uint8_t subject[32], uint8_t role, Path& path) const;
+    bool IssuerCounts(const uint8_t issuer[32]) const;  // the root, or certified by it (revocations aside)
+    const std::set<std::string>& Reached() const;
     bool hasRoot_ = false;
     uint8_t root_[32]{};
-    std::multimap<std::string, Cert> certs_;  // Key() -> certs (several issuers possible)
-    std::map<std::string, Revoke> revokes_;   // Key() -> revoke
+    std::multimap<std::string, Cert> certs_;      // Key() -> certs (several issuers possible)
+    std::multimap<std::string, Revoke> revokes_;  // Key() -> revocations (several issuers possible)
+    mutable std::set<std::string> reached_;       // controllers some chain from the root leads to
+    mutable bool reachedOk_ = false;
 };
 
 // What a controller hands a computer when it connects (inside the encrypted, authenticated session): the account root,

@@ -1127,7 +1127,8 @@ HCURSOR BuildCursor(const uint8_t* m, size_t n) {
     r.U32();
     int kind = r.U8(), w = r.U16(), h = r.U16(), pitch = r.U16(), hx = r.U16(), hy = r.U16();
     const uint8_t* bits = r.cur();
-    if (!r.ok() || w <= 0 || h <= 0 || r.left() < (size_t)pitch * h) return nullptr;
+    if (!r.ok() || w <= 0 || h <= 0 || w > 1024 || h > 1024 || r.left() < (size_t)pitch * h) return nullptr;
+    if (kind != 1 && pitch < w * 4) return nullptr;  // rows would be read past the end of the message
     if (kind == 1) {
         int h2 = h / 2, row = ((w + 15) / 16) * 2;
         std::vector<uint8_t> andP(row * h2, 0xff), xorP(row * h2, 0);
@@ -1185,8 +1186,8 @@ void OnControl(Session* s, const std::vector<uint8_t>& msg) {
         break;
     }
     case proto::MSG_CURSOR_SHAPE: {
-        uint32_t id = Get32(m + 2);
         if (HCURSOR c = BuildCursor(m + 2, n - 2)) {
+            uint32_t id = Get32(m + 2);
             if (s->cursors.count(id)) DestroyCursor(s->cursors[id]);
             s->cursors[id] = c;
             s->cursor = c;

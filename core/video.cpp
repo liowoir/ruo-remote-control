@@ -38,7 +38,8 @@ static bool ReadHeader(const uint8_t* h, size_t n, proto::VideoShardHeader* v) {
     v->recoverFrom = Get32(h + 16);
     v->captureUs = Get64(h + 20);
     return v->blocks > 0 && v->block < v->blocks && v->k > 0 && v->shard < v->k + v->m && v->shardSize > 0 &&
-           v->shardSize <= proto::kMaxShard && (int)v->k + v->m <= 255;
+           v->shardSize <= proto::kMaxShard && (int)v->k + v->m <= 255 &&
+           v->frameLen <= (uint32_t)v->blocks * 255u * (uint32_t)proto::kMaxShard;  // can't be longer than its packets
 }
 
 std::vector<std::vector<uint8_t>> PacketizeFrame(const EncodedFrame& f, double fec) {
@@ -120,6 +121,7 @@ void VideoAssembler::OnShard(const uint8_t* p, size_t n, uint64_t nowUs) {
         return;
     }
     if (started_ && h.frameId - lastDone_ > 1000) return;           // nonsense
+    if (frames_.size() >= 400 && !frames_.count(h.frameId)) frames_.erase(frames_.begin());  // never hoard
     Partial& f = frames_[h.frameId];
     if (f.blocks.empty()) {
         f.len = h.frameLen;
@@ -128,7 +130,6 @@ void VideoAssembler::OnShard(const uint8_t* p, size_t n, uint64_t nowUs) {
         f.captureUs = h.captureUs;
         f.firstUs = nowUs;
         f.blocks.resize(h.blocks);
-        f.data.resize(h.frameLen);
     }
     if (h.blocks != f.blocks.size() || h.frameLen != f.len) return;
     Block& b = f.blocks[h.block];
@@ -156,7 +157,9 @@ void VideoAssembler::OnShard(const uint8_t* p, size_t n, uint64_t nowUs) {
     size_t blockLen = (f.len + f.blocks.size() - 1) / f.blocks.size();
     size_t off = (size_t)h.block * blockLen;
     size_t len = std::min(blockLen, (size_t)f.len - std::min<size_t>(off, f.len));
-    memcpy(f.data.data() + off, b.buf.data(), std::min(len, b.buf.size()));
+    if (len > (size_t)b.k * b.shardSize) return;  // the header claims more than was sent: never complete
+    if (f.data.empty()) f.data.resize(f.len);     // only once real data is there
+    if (len) memcpy(f.data.data() + off, b.buf.data(), len);
     b.done = true;
     if (++f.blocksDone < (int)f.blocks.size()) return;
     f.complete = true;

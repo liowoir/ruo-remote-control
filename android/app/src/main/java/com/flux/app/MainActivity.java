@@ -252,8 +252,10 @@ public class MainActivity extends Activity implements Flux.Listener {
         root.requestApplyInsets();
         app.ensureNative(app.prefs.getString("server", ""));
         refresh();
+        // Debug builds only: any app, or a web page through the rrc:// link, could otherwise make the phone connect to a
+        // computer of its choice and change the saved server.
         // adb shell am start -n com.ruoruo.rrc/com.flux.app.MainActivity --es connect <id|ip> [--es password <pw>]
-        String auto = getIntent().getStringExtra("connect");
+        String auto = BuildConfig.DEBUG ? getIntent().getStringExtra("connect") : null;
         if (auto != null) {
             target.setText(auto);
             String pw = getIntent().getStringExtra("password");

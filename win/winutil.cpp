@@ -169,12 +169,21 @@ bool SignalHostQuit() {
     return true;
 }
 
+std::wstring SystemCommand(const std::wstring& cmd) {
+    wchar_t dir[MAX_PATH];
+    UINT n = GetSystemDirectoryW(dir, MAX_PATH);
+    if (!n || n >= MAX_PATH) return cmd;
+    size_t sp = cmd.find(L' ');
+    std::wstring tool = cmd.substr(0, sp), args = sp == std::wstring::npos ? L"" : cmd.substr(sp);
+    return L"\"" + std::wstring(dir) + L"\\" + tool + L"\"" + args;
+}
+
 bool StartHostBackground() {
     // Installed: the scheduled task runs the host elevated without a UAC prompt.
     STARTUPINFOW si{sizeof si};
     PROCESS_INFORMATION pi{};
-    wchar_t cmd[] = L"schtasks.exe /run /tn \"RRC Host\"";
-    if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    std::wstring cmd = SystemCommand(L"schtasks.exe /run /tn \"RRC Host\"");
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         WaitForSingleObject(pi.hProcess, 5000);
         DWORD code = 1;
         GetExitCodeProcess(pi.hProcess, &code);
@@ -455,7 +464,10 @@ void AppendAudit(const std::string& line) {
     snprintf(ts, sizeof ts, "%04d-%02d-%02d %02d:%02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     std::lock_guard<std::mutex> lk(g_auditMu);
     if (FILE* f = _wfopen((AppDataDir() + L"\\connections.log").c_str(), L"a")) {
-        fprintf(f, "%s  %s\n", ts, line.c_str());
+        std::string text = line;  // names come from the other side: one record stays one line
+        for (char& c : text)
+            if ((unsigned char)c < 0x20 || c == 0x7f) c = ' ';
+        fprintf(f, "%s  %s\n", ts, text.c_str());
         fclose(f);
     }
 }

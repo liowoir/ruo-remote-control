@@ -39,8 +39,8 @@ public:
     void Init(const uint8_t sendKey[32], const uint8_t recvKey[32], uint32_t connId, bool isHost);
     // Writes the whole datagram (n + proto::kSealOverhead + 1 bytes) to out; returns its size.
     size_t Seal(uint8_t channel, const void* payload, size_t n, uint8_t* out);
-    // Returns the payload length (channel stripped) or -1.
-    int Open(const uint8_t* pkt, size_t n, uint8_t* channel, uint8_t* payload);
+    // Returns the payload length (channel stripped) or -1. *newest: no later packet has been opened before.
+    int Open(const uint8_t* pkt, size_t n, uint8_t* channel, uint8_t* payload, bool* newest = nullptr);
     uint32_t ConnId() const { return connId_; }
     ~SealBox();
 

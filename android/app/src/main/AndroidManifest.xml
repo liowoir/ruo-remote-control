@@ -54,7 +54,7 @@
         <!-- Controlled mode: this phone is the host -->
         <activity
             android:name=".HostSetupActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="讓這支手機可被電腦控制"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <service

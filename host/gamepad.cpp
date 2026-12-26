@@ -120,7 +120,7 @@ void GamepadHub::Update(uint32_t conn, const uint8_t* p, size_t n) {
     std::lock_guard<std::mutex> lk(mu_);
     // The attach message travels on the reliable stream and normally comes first; if this datagram won the race,
     // plug the pad in now rather than dropping input.
-    if (!Plug(conn, pad)) return;
+    if (pad >= 16 || !Plug(conn, pad)) return;
     Pad& state = pads_[std::make_pair(conn, pad)];
     // Datagrams can arrive out of order: never let an older state overwrite a newer one.
     if (state.lastSeq && (int32_t)(seq - state.lastSeq) <= 0) return;

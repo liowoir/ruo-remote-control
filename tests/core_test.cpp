@@ -2,6 +2,7 @@
 // lossy UDP proxy (pairing, video, clipboard text, file push, random-access remote reads).
 #include "../core/client.h"
 #include "../core/fec.h"
+#include "../core/handshake.h"
 #include "../core/host.h"
 #include "../core/transfer.h"
 #include "../core/trust.h"
@@ -121,7 +122,7 @@ static void TestTrust() {
     CHECK(Cert::Decode(orig.Encode(), &back) && back.name == orig.name && !memcmp(back.sig, orig.sig, 64), "cert round trip");
     uint8_t z[32]{};
     std::string c1 = ApprovalCode(1, ctl.pk, z, root.pk), c2 = ApprovalCode(1, ctl.pk, z, evil.pk);
-    CHECK(c1.size() == 7 && c1 != c2, "approval code binds the root (%s / %s)", c1.c_str(), c2.c_str());
+    CHECK(c1.size() == 17 && c1 != c2, "approval code binds the root (%s / %s)", c1.c_str(), c2.c_str());
     printf("trust ok\n");
 }
 
@@ -696,19 +697,289 @@ static void TestAccount() {
     host.Stop();
 }
 
-int main() {
+// ---------------------------------------------------------------- hardening (0.9.56)
+
+// A hand-made client: does the handshake itself and can then misbehave.
+struct RawPeer {
+    Transport tr;
+    std::shared_ptr<Connection> c;
+    uint8_t t[32]{}, salt[16]{};
+    std::vector<uint8_t> results;  // MSG_AUTH_RESULT: 1 = accepted, 0 = refused
+    int rejected = -1;             // PKT_REJECT reason
+    bool Hello(const Identity& id, uint16_t port) {
+        tr.Open(0, false);
+        EphemeralKey e;
+        e.Generate();
+        uint8_t nonce[16];
+        RandomBytes(nonce, 16);
+        Writer b;
+        b.U8(proto::kVersion).Bytes(e.pk, 32).Bytes(nonce, 16).Bytes(id.pk, 32).Str8("raw");
+        std::vector<uint8_t> pkt{proto::PKT_HELLO};
+        pkt.insert(pkt.end(), b.buf.begin(), b.buf.end());
+        Addr to{htonl(0x7f000001), port};
+        Transport::Handlers h;
+        h.onPeer = [&](const Path& from, const uint8_t* p, size_t n) {
+            if (p[0] == proto::PKT_REJECT && n >= 2) rejected = p[1];
+            if (p[0] != proto::PKT_HELLO_ACK || c) return;
+            const uint8_t* body = p + 1;
+            size_t bl = n - 1;
+            Reader r(body, bl);
+            r.U8();
+            uint32_t conn = r.U32();
+            uint8_t heph[32];
+            r.Bytes(heph, 32);
+            r.Skip(16 + 32 + 1);
+            r.Bytes(salt, 16);
+            Transcript(b.data(), b.size(), body, bl - 64, t);
+            uint8_t sh[32], c2h[32], h2c[32];
+            e.Shared(heph, sh);
+            SessionKeys(sh, t, c2h, h2c);
+            c = std::make_shared<Connection>(&tr, false, conn, c2h, h2c, from);
+            c->SetCallbacks({[this](uint8_t, const uint8_t* m, size_t mn) {
+                                 if (mn >= 3 && Get16(m) == proto::MSG_AUTH_RESULT) results.push_back(m[2]);
+                             },
+                             [](uint8_t, const uint8_t*, size_t) {}});
+        };
+        for (int i = 0; i < 40 && !c && rejected < 0; i++) {
+            if (i % 10 == 0) tr.SendRaw(to, pkt.data(), pkt.size());
+            tr.Poll(20, h);
+        }
+        return c != nullptr;
+    }
+    void Pump(int ms) {
+        Transport::Handlers h;
+        h.onPeer = [&](const Path& from, const uint8_t* p, size_t n) {
+            if (p[0] == proto::PKT_SEALED) c->OnSealed(p, n, from, NowUs());
+        };
+        uint64_t end = NowUs() + (uint64_t)ms * 1000;
+        while (NowUs() < end) {
+            tr.Poll(2, h);
+            c->Tick(NowUs());
+        }
+    }
+    void Auth(const Identity& id, const std::string& pw) {
+        Writer w;
+        w.U16(proto::MSG_AUTH).U8(pw.empty() ? 1 : 2);
+        auto m = AuthMessage("flux-auth-dev", t);
+        uint8_t sig[64];
+        id.Sign(m.data(), m.size(), sig);
+        w.Bytes(sig, 64);
+        if (!pw.empty()) {
+            uint8_t k[32], proof[32];
+            PasswordKey(pw, salt, k);
+            PasswordProof(k, t, proof);
+            w.Bytes(proof, 32);
+        }
+        w.U8(0).U8(proto::CODEC_H264).U16(0).U16(0).U16(60).U32(0);
+        c->SendMessage(proto::STREAM_CONTROL, w);
+    }
+};
+
+static void TestAuthLimits() {
+    printf("[login limits]\n");
+    HostConfig hc;
+    hc.hostId = "888888888";
+    hc.name = "limits";
+    hc.identity = Identity::Generate();
+    hc.password = "right";
+    RandomBytes(hc.pwSalt, 16);
+    hc.port = 47994;
+    Identity friendly = Identity::Generate(), stranger = Identity::Generate();
+    std::atomic<int> joined{0};
+    HostEndpoint host;
+    HostEndpoint::Callbacks cb;
+    std::atomic<int> asked{0};
+    cb.isTrusted = [&](const uint8_t pk[32]) { asked++; return !memcmp(pk, friendly.pk, 32); };
+    cb.onClientJoined = [&](const HostEndpoint::ClientInfo&) { joined++; };
+    CHECK(host.Start(hc, cb), "limits host start");
+    {
+        // Several guesses over ONE handshake: only the first may count, or the lock-out below never triggers.
+        RawPeer p;
+        CHECK(p.Hello(stranger, hc.port), "raw handshake");
+        p.Auth(stranger, "guess1");
+        p.Auth(stranger, "guess2");
+        p.Auth(stranger, "right");
+        p.Pump(500);
+        CHECK(joined == 0, "a second password guess on the same connection was evaluated");
+        CHECK(p.results.size() == 1 && p.results[0] == 0, "expected exactly one refusal, got %zu answers", p.results.size());
+    }
+    for (int i = 0; i < 4; i++) {
+        RawPeer p;
+        CHECK(p.Hello(stranger, hc.port), "handshake %d", i);
+        if (!p.c) continue;
+        p.Auth(stranger, "bad");
+        p.Pump(200);
+    }
+    {
+        RawPeer p;
+        CHECK(!p.Hello(stranger, hc.port) && p.rejected == proto::REJ_RATE, "locked out after 5 failures (%d)", p.rejected);
+    }
+    {
+        // ...but guessing must not lock the owner's own devices out, and a device key alone is all they may use.
+        RawPeer p;
+        CHECK(p.Hello(friendly, hc.port), "a paired device is let through during the lock-out (%d)", p.rejected);
+        if (p.c) {
+            p.Auth(friendly, "");
+            p.Pump(300);
+            CHECK(joined == 1, "paired device joined during the lock-out");
+        }
+        RawPeer q;  // somebody only CLAIMING the paired key, to keep guessing passwords
+        if (q.Hello(friendly, hc.port)) {
+            q.Auth(stranger, "right");
+            q.Pump(300);
+        }
+        RawPeer s;
+        if (s.Hello(friendly, hc.port)) {
+            s.Auth(friendly, "right");
+            s.Pump(300);
+        }
+        CHECK(joined == 1, "a password login was evaluated during the lock-out");
+    }
+    {
+        // A flood of handshakes: the costly question "do we know this device?" is only asked behind the limit.
+        UdpSocket s;
+        s.Open(0);
+        int before = asked;
+        for (int i = 0; i < 200; i++) {
+            Identity x = Identity::Generate();
+            uint8_t rnd[48];
+            RandomBytes(rnd, sizeof rnd);
+            Writer w;
+            w.U8(proto::PKT_HELLO).U8(proto::kVersion).Bytes(rnd, 48).Bytes(x.pk, 32).Str8("flood");
+            s.SendTo(Addr{htonl(0x7f000001), hc.port}, w.data(), w.size());
+        }
+        SleepUs(500000);
+        CHECK(asked > before && asked - before <= 30, "200 handshakes asked the app %d times", (int)asked - before);
+    }
+    host.Stop();
+}
+
+static void TestTrustJunk() {
+    printf("[trust: planted junk]\n");
+    using namespace flux::trust;
+    auto cert = [](const Identity& issuer, const uint8_t* subject, uint8_t role, const char* name) {
+        Cert c;
+        memcpy(c.subject, subject, 32);
+        c.role = role;
+        memcpy(c.issuer, issuer.pk, 32);
+        c.issued = 1000;
+        c.name = name;
+        auto m = c.Signed();
+        issuer.Sign(m.data(), m.size(), c.sig);
+        return c;
+    };
+    auto revoke = [](const Identity& issuer, const uint8_t* subject, uint8_t role) {
+        Revoke r;
+        memcpy(r.subject, subject, 32);
+        r.role = role;
+        memcpy(r.issuer, issuer.pk, 32);
+        auto m = r.Signed();
+        issuer.Sign(m.data(), m.size(), r.sig);
+        return r;
+    };
+    Identity root = Identity::Generate(), a = Identity::Generate(), b = Identity::Generate(), junk = Identity::Generate(),
+             kid = Identity::Generate();
+    Store st;
+    st.SetRoot(root.pk);
+    st.Add(cert(junk, b.pk, ROLE_CONTROLLER, "planted name"));
+    st.Add(cert(root, a.pk, ROLE_CONTROLLER, "a"));
+    st.Add(cert(root, b.pk, ROLE_CONTROLLER, "b"));
+    st.Add(cert(a, kid.pk, ROLE_CONTROLLER, "kid"));
+    CHECK(st.Name(b.pk, ROLE_CONTROLLER) == "b", "name taken from a worthless certificate: '%s'", st.Name(b.pk, ROLE_CONTROLLER).c_str());
+    // The stolen device (b) plants a worthless revocation of itself first; the real one must still count.
+    st.AddRevoke(revoke(junk, b.pk, ROLE_CONTROLLER));
+    CHECK(st.Valid(b.pk, ROLE_CONTROLLER), "worthless revocation counted");
+    // A device approved by `a` cannot throw `a` out.
+    st.AddRevoke(revoke(kid, a.pk, ROLE_CONTROLLER));
+    CHECK(st.Valid(a.pk, ROLE_CONTROLLER) && st.Valid(kid.pk, ROLE_CONTROLLER), "a device revoked the one that approved it");
+    st.AddRevoke(revoke(a, b.pk, ROLE_CONTROLLER));
+    CHECK(!st.Valid(b.pk, ROLE_CONTROLLER), "planted revocation blocked the real one");
+    // Two controllers revoking each other: both out, and the answer does not depend on who is asked first.
+    {
+        Identity c = Identity::Generate(), d = Identity::Generate();
+        Store s2;
+        s2.SetRoot(root.pk);
+        s2.Add(cert(root, c.pk, ROLE_CONTROLLER, "c"));
+        s2.Add(cert(root, d.pk, ROLE_CONTROLLER, "d"));
+        s2.AddRevoke(revoke(c, d.pk, ROLE_CONTROLLER));
+        s2.AddRevoke(revoke(d, c.pk, ROLE_CONTROLLER));
+        CHECK(!s2.Valid(c.pk, ROLE_CONTROLLER) && !s2.Valid(d.pk, ROLE_CONTROLLER), "mutual revocation");
+    }
+    // Worthless entries never travel: an old peer keeps only the first revocation it sees.
+    std::string bundle = MakeBundle(st, a.pk);
+    CHECK(!bundle.empty() && bundle.find(Hex(junk.pk, 32)) == std::string::npos, "junk went into the bundle");
+    Store got;
+    CHECK(ReadBundle(bundle, &got) && got.Valid(a.pk, ROLE_CONTROLLER) && !got.Valid(b.pk, ROLE_CONTROLLER), "bundle round trip");
+    // Thousands of planted certificates must not make lookups explode.
+    std::vector<Identity> ids;
+    for (int i = 0; i < 14; i++) ids.push_back(Identity::Generate());
+    for (auto& x : ids)
+        for (auto& y : ids)
+            if (&x != &y) st.Add(cert(x, y.pk, ROLE_CONTROLLER, "web"));
+    uint64_t t0 = NowUs();
+    CHECK(!st.Valid(ids[0].pk, ROLE_CONTROLLER), "junk web accepted");
+    size_t before = st.All().size();
+    st.Prune();
+    CHECK(before > 180 && st.All().size() == 3 && st.Valid(kid.pk, ROLE_CONTROLLER) && !st.Valid(b.pk, ROLE_CONTROLLER),
+          "prune kept %zu of %zu", st.All().size(), before);
+    CHECK(NowUs() - t0 < 100000, "lookup through planted certificates took %.0f ms", (NowUs() - t0) / 1000.0);
+}
+
+// What a peer that never logs in can make the host hold.
+static void TestStreamLimits() {
+    printf("[stream limits]\n");
+    std::vector<std::vector<uint8_t>> wire;
+    ReliableStream tx(0, false, [&](uint8_t ch, const uint8_t* p, size_t n) {
+        if (ch == proto::CH_STREAM) wire.emplace_back(p, p + n);
+    });
+    ReliableStream rx(0, false, [&](uint8_t, const uint8_t*, size_t) {});
+    rx.SetReceiveLimits(128 << 10, 256);
+    std::vector<uint8_t> big(1 << 20, 1), fits(64 << 10, 2), small(10, 3);
+    tx.Send(big.data(), big.size());
+    tx.Send(fits.data(), fits.size());
+    tx.Send(small.data(), small.size());
+    std::vector<size_t> got;
+    for (auto& w : wire) rx.OnData(w.data() + 1, w.size() - 1, [&](const uint8_t*, size_t n) { got.push_back(n); });
+    CHECK(got.size() == 2 && got[0] == fits.size() && got[1] == small.size(),
+          "a message over the limit is skipped, the ones after it arrive (%zu)", got.size());
+}
+
+static void TestVideoBogus() {
+    printf("[video: bogus frame length]\n");
+    int frames = 0;
+    VideoAssembler va({[&](VideoAssembler::Frame&&) { frames++; }, [](uint32_t) {}});
+    std::vector<uint8_t> data(100, 7);
+    auto shards = PacketizeFrame(EncodedFrame{data.data(), data.size(), 1, proto::VF_KEY, 0, 0}, 0.1);
+    for (auto& s : shards) {
+        Put32(&s[4], 0x60000000);  // claims 1.5 GB
+        va.OnShard(s.data(), s.size(), 1000);
+    }
+    CHECK(frames == 0, "a frame longer than its own packets was handed out");
+}
+
+// core_test            everything, one after the other
+// core_test <group>    basic | session | account | pairing | limits  (separate ports: groups can run side by side)
+int main(int argc, char** argv) {
+    std::string only = argc > 1 ? argv[1] : "";
+    auto want = [&](const char* g) { return only.empty() || only == g; };
     setvbuf(stdout, nullptr, _IONBF, 0);
     NetInit();
     SetLogSink([](LogLevel l, const char* m) {
         if (l != LogLevel::Debug) printf("    · %s\n", m);
     });
-    TestFec();
-    TestSeal();
-    TestTrust();
-    TestVideoLoss();
-    TestSession();
-    TestAccount();
-    TestOwsPairing();
+    if (want("basic")) {
+        TestFec();
+        TestSeal();
+        TestTrust();
+        TestVideoLoss();
+        TestTrustJunk();
+        TestVideoBogus();
+        TestStreamLimits();
+    }
+    if (want("session")) TestSession();
+    if (want("account")) TestAccount();
+    if (want("pairing")) TestOwsPairing();
+    if (want("limits")) TestAuthLimits();
     printf(g_failures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", g_failures);
     return g_failures ? 1 : 0;
 }

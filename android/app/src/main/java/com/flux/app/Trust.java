@@ -13,7 +13,7 @@ import java.util.Set;
  *  - the account root is pinned locally ("trust_root") and never re-read from Drive;
  *  - certificates are cached locally and only ever added (deleting files in Drive revokes nothing);
  *  - a phone in controlled mode accepts only devices with a valid controller certificate;
- *  - a NEW phone asks the account's controllers for approval and shows the 6-digit code.
+ *  - a NEW phone asks the account's controllers for approval and shows the code.
  * Network methods must run off the UI thread.
  */
 final class Trust {
@@ -49,12 +49,21 @@ final class Trust {
     /** The code to show while this phone waits for approval ("" if none). */
     static String pendingCode(Context c) { return p(c).getString("pend_code", ""); }
 
-    private static void merge(Context c, String key, List<String[]> notes) {
+    private static String[] with(Context c, String key, List<String[]> notes) {
         Set<String> all = new LinkedHashSet<>();
         for (String s : list(c, key)) if (!s.isEmpty()) all.add(s);
-        int before = all.size();
         for (String[] n : notes) if (!n[1].isEmpty()) all.add(n[1]);
-        if (all.size() != before) p(c).edit().putString(key, String.join("\n", all)).apply();
+        return all.toArray(new String[0]);
+    }
+
+    /** Adds what Drive has to the local cache, keeping only entries a chain from the root leads to. */
+    private static void merge(Context c, List<String[]> certNotes, List<String[]> revokeNotes) {
+        List<String> certs = new ArrayList<>(), revokes = new ArrayList<>();
+        for (String s : Native.trustPrune(p(c).getString("trust_root", ""), with(c, "trust_certs", certNotes), with(c, "trust_revokes", revokeNotes)))
+            (s.startsWith("c ") ? certs : revokes).add(s.substring(2));
+        String cs = String.join("\n", certs), rs = String.join("\n", revokes);
+        if (!cs.equals(p(c).getString("trust_certs", "")) || !rs.equals(p(c).getString("trust_revokes", "")))
+            p(c).edit().putString("trust_certs", cs).putString("trust_revokes", rs).apply();
     }
 
     /** Syncs with the account's Drive: pins the root BUILT INTO this app (only when signed in to the owner's
@@ -70,8 +79,7 @@ final class Trust {
         List<String[]> certs = new ArrayList<>(), revokes = new ArrayList<>();
         if (GoogleAuth.listNotes(c, "cert-", certs) != null) return;
         GoogleAuth.listNotes(c, "revoke-", revokes);
-        merge(c, "trust_certs", certs);
-        merge(c, "trust_revokes", revokes);
+        merge(c, certs, revokes);
         if (valid(c, devicePkHex, ROLE_CONTROLLER)) {
             if (p(c).contains("pend_code")) p(c).edit().remove("pend_code").remove("pend_ms").apply();
             return;

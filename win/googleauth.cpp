@@ -297,15 +297,17 @@ struct DriveFile {
     std::string id, name, description;
 };
 
-// files.list on the app-data folder, restricted to files whose name contains `prefix` ("dev-" device keys,
-// "host-" the account's computers).
-bool DriveList(const std::string& access, std::vector<DriveFile>* out, std::wstring* err, const char* prefix = "dev-") {
+// One page of the listing; *page = the token of the next one ("" = that was the last).
+bool DrivePage(const std::string& access, std::vector<DriveFile>* out, std::wstring* err, const char* prefix, std::string* page) {
     std::string q = UrlEncode(std::string("name contains '") + prefix + "'");
     std::wstring path = L"/drive/v3/files?spaces=appDataFolder&pageSize=1000&fields=" +
-                        win::Wide(UrlEncode("files(id,name,description)")) + L"&q=" + win::Wide(q);
+                        win::Wide(UrlEncode("nextPageToken,files(id,name,description)")) + L"&q=" + win::Wide(q);
+    if (!page->empty()) path += L"&pageToken=" + win::Wide(UrlEncode(*page));
+    page->clear();
     std::string body;
     int st = Http(L"www.googleapis.com", path, L"GET", "", L"Authorization: Bearer " + win::Wide(access) + L"\r\n", &body);
     if (st != 200) { *err = DriveError(st, body); return false; }
+    *page = JsonVal(body, "nextPageToken");
     size_t p = body.find("\"files\"");
     if (p == std::string::npos) return true;  // no files
     p = body.find('[', p);
@@ -338,6 +340,17 @@ bool DriveList(const std::string& access, std::vector<DriveFile>* out, std::wstr
             else if (key == "description") f.description = val;
         }
         out->push_back(std::move(f));
+    }
+    return true;
+}
+
+// files.list on the app-data folder, restricted to files whose name contains `prefix` ("dev-" device keys,
+// "host-" the account's computers).
+bool DriveList(const std::string& access, std::vector<DriveFile>* out, std::wstring* err, const char* prefix = "dev-") {
+    std::string page;
+    for (int i = 0; i < 20; i++) {
+        if (!DrivePage(access, out, err, prefix, &page)) return false;
+        if (page.empty()) break;
     }
     return true;
 }
@@ -404,23 +417,37 @@ Account SignIn(std::wstring* err) {
                       "&access_type=offline&prompt=consent&state=" + stateStr;
     ShellExecuteW(nullptr, L"open", win::Wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 
-    // Wait up to 3 minutes for the browser redirect.
-    fd_set rs;
-    FD_ZERO(&rs);
-    FD_SET(srv, &rs);
-    timeval tv{180, 0};
-    if (select(0, &rs, nullptr, nullptr, &tv) <= 0) {
-        *err = L"等待 Google 登入逾時";
-        closesocket(srv);
-        WSACleanup();
-        return {};
-    }
-    SOCKET cli = accept(srv, nullptr, nullptr);
-    closesocket(srv);
+    // Wait up to 3 minutes for the browser redirect. Only a request that carries our own `state` counts: anything
+    // else on this PC (or a web page) that knocks on the port is ignored and cannot end the sign-in or slip in a code.
+    uint64_t deadline = NowMs() + 180000;
+    SOCKET cli = INVALID_SOCKET;
     std::string req;
-    char buf[4096];
-    int got = recv(cli, buf, sizeof buf - 1, 0);
-    if (got > 0) req.assign(buf, got);
+    while (cli == INVALID_SOCKET) {
+        uint64_t now = NowMs();
+        fd_set rs;
+        FD_ZERO(&rs);
+        FD_SET(srv, &rs);
+        timeval tv{(long)(now < deadline ? (deadline - now) / 1000 : 0), 0};
+        if (now >= deadline || select(0, &rs, nullptr, nullptr, &tv) <= 0) {
+            *err = L"等待 Google 登入逾時";
+            closesocket(srv);
+            WSACleanup();
+            return {};
+        }
+        SOCKET s = accept(srv, nullptr, nullptr);
+        if (s == INVALID_SOCKET) continue;
+        DWORD to = 5000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof to);
+        char buf[4096];
+        int got = recv(s, buf, sizeof buf - 1, 0);
+        req.assign(buf, got > 0 ? got : 0);
+        req = req.substr(0, req.find("\r\n"));  // "GET /?code=...&state=... HTTP/1.1"
+        size_t sp = req.find("state=");
+        std::string gotState = sp == std::string::npos ? "" : req.substr(sp + 6);
+        if (gotState.substr(0, gotState.find_first_of("& ")) == stateStr) cli = s;
+        else closesocket(s);
+    }
+    closesocket(srv);
     const char* page =
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
         "<html><head><meta charset=utf-8></head><body style='font-family:sans-serif;text-align:center;margin-top:60px'>"
@@ -429,19 +456,13 @@ Account SignIn(std::wstring* err) {
     closesocket(cli);
     WSACleanup();
 
-    // "GET /?code=...&state=... HTTP/1.1"
-    size_t cp = req.find("code="), sp = req.find("state=");
+    size_t cp = req.find("code=");
     if (cp == std::string::npos) {
         *err = L"Google 登入被取消或未授權";
         return {};
     }
     std::string code = req.substr(cp + 5);
     code = code.substr(0, code.find_first_of("& "));
-    if (sp != std::string::npos) {
-        std::string gotState = req.substr(sp + 6);
-        gotState = gotState.substr(0, gotState.find_first_of("& "));
-        if (gotState != stateStr) { *err = L"登入校驗失敗（state 不符）"; return {}; }
-    }
 
     std::string form = "grant_type=authorization_code&code=" + UrlEncode(code) + "&client_id=" + UrlEncode(ClientId()) +
                        "&client_secret=" + UrlEncode(ClientSecret()) + "&redirect_uri=" + UrlEncode(redirect) +

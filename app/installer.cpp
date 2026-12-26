@@ -34,7 +34,7 @@ std::wstring InstallFolder() { return InstallDir(); }
 static DWORD Run(const std::wstring& cmd) {
     STARTUPINFOW si{sizeof si};
     PROCESS_INFORMATION pi{};
-    std::wstring line = cmd;
+    std::wstring line = win::SystemCommand(cmd);
     if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return (DWORD)-1;
     WaitForSingleObject(pi.hProcess, 30000);
     DWORD code = (DWORD)-1;

@@ -2,6 +2,7 @@
 // Selective ACKs, fast retransmit and RTO; the bulk stream adds AIMD congestion control so a
 // big file copy backs off instead of starving the video.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -24,6 +25,12 @@ public:
     void OnData(const uint8_t* p, size_t n, const Deliver& deliver);  // p points after the stream byte
     void OnAck(const uint8_t* p, size_t n);
     void Tick(uint64_t nowUs, uint32_t rttUs);
+    // How much an incoming peer may make us hold: the longest message, and how many packets past a gap are kept.
+    // A longer message is skipped (never delivered); the stream itself goes on. Small until the peer has logged in.
+    void SetReceiveLimits(size_t maxMessage, uint32_t window) {
+        maxMessage_ = maxMessage;
+        window_ = window;
+    }
     double Cwnd() const { return cwnd_; }
 
 private:
@@ -58,6 +65,9 @@ private:
     uint32_t expected_ = 0;
     std::map<uint32_t, std::vector<uint8_t>> pending_;  // [flags][payload]
     std::vector<uint8_t> assembling_;
+    bool skipping_ = false;  // the current message is over the limit: drop the rest of it
+    std::atomic<size_t> maxMessage_{64u << 20};
+    std::atomic<uint32_t> window_{16384};
     int unacked_ = 0;
     uint64_t lastAckUs_ = 0;
 };

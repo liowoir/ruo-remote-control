@@ -115,7 +115,7 @@ size_t SealBox::Seal(uint8_t channel, const void* payload, size_t n, uint8_t* ou
     return 13 + n + 1 + 16;
 }
 
-int SealBox::Open(const uint8_t* pkt, size_t n, uint8_t* channel, uint8_t* payload) {
+int SealBox::Open(const uint8_t* pkt, size_t n, uint8_t* channel, uint8_t* payload, bool* newest) {
     if (n < proto::kSealOverhead + 1 || n > proto::kMaxDatagram || pkt[0] != proto::PKT_SEALED) return -1;
     if (Get32(pkt + 1) != connId_) return -1;
     uint64_t ctr = Get64(pkt + 5);
@@ -131,6 +131,7 @@ int SealBox::Open(const uint8_t* pkt, size_t n, uint8_t* channel, uint8_t* paylo
     Put64(nonce, ctr);
     nonce[8] = recvDir_;
     if (crypto_aead_unlock(plain, pkt + 13 + ctLen, recvKey_, nonce, pkt, 13, pkt + 13, ctLen) != 0) return -1;
+    if (newest) *newest = ctr > maxSeen_;
     if (ctr > maxSeen_) {
         uint64_t shift = ctr - maxSeen_;
         if (shift >= 128) {

@@ -20,6 +20,9 @@ std::string Utf8(const wchar_t* s);
 // %APPDATA%\Flux\<sub>, created on demand.
 std::wstring AppDataDir();
 std::wstring ExeDir();
+// "tool.exe args" -> "\"C:\\Windows\\System32\\tool.exe\" args". An elevated process must never look a tool up by its
+// bare name: the search starts in our own folder, which the normal user can write to.
+std::wstring SystemCommand(const std::wstring& cmd);
 std::string ComputerName();
 std::wstring DownloadsDir();
 // Where this PC saves files other devices send it ("inbox" in host.ini; default: the Downloads folder).

@@ -53,11 +53,14 @@ trust::Store LoadStore(win::Ini* iniOut = nullptr) {
 // Merges `st` into the file (another process may have added certificates meanwhile).
 void SaveStore(const trust::Store& st) {
     trust::Store disk;
-    disk.Load(ReadAll(CertsPath()));
-    bool changed = false;
-    for (auto& c : st.All()) changed |= disk.Add(c);
-    for (auto& r : st.Revokes()) changed |= disk.AddRevoke(r);
-    if (changed || GetFileAttributesW(CertsPath().c_str()) == INVALID_FILE_ATTRIBUTES) WriteAll(CertsPath(), disk.Save());
+    if (st.HasRoot()) disk.SetRoot(st.Root());
+    std::string before = ReadAll(CertsPath());
+    disk.Load(before);
+    for (auto& c : st.All()) disk.Add(c);
+    for (auto& r : st.Revokes()) disk.AddRevoke(r);
+    disk.Prune();  // entries nobody the root certified has signed are just ballast
+    std::string after = disk.Save();
+    if (after != before || GetFileAttributesW(CertsPath().c_str()) == INVALID_FILE_ATTRIBUTES) WriteAll(CertsPath(), after);
 }
 
 std::string CertNote(const trust::Cert& c) { return "cert-" + std::to_string(c.role) + "-" + Hex(c.subject, 32) + "-" + Hex(c.issuer, 4); }
@@ -144,19 +147,22 @@ bool Refresh(std::wstring* err) {
     std::lock_guard<std::mutex> lk(g_mu);
     win::Ini ini;
     trust::Store st = LoadStore(&ini);
-    size_t added = 0;
+    st.Prune();
+    size_t had = st.All().size() + st.Revokes().size();
     for (auto& n : notes) {
         if (n.name.compare(0, 5, "cert-") == 0) {
             trust::Cert c;
-            if (trust::Cert::Decode(n.text, &c) && st.Add(c)) added++;
+            if (trust::Cert::Decode(n.text, &c)) st.Add(c);
         } else {
             trust::Revoke r;
-            if (trust::Revoke::Decode(n.text, &r) && st.AddRevoke(r)) added++;
+            if (trust::Revoke::Decode(n.text, &r)) st.AddRevoke(r);
         }
     }
-    if (added) {
+    st.Prune();
+    size_t have = st.All().size() + st.Revokes().size();
+    if (have > had) {
         SaveStore(st);
-        FLOG("trust: %zu new certificate(s) / revocation(s)", added);
+        FLOG("trust: %zu new certificate(s) / revocation(s)", have - had);
     }
     // Our own request got its certificate: stop showing the code, tidy the request away.
     uint8_t subj[32];

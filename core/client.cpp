@@ -90,7 +90,7 @@ void ClientEndpoint::SearchNearby() {
 
 void ClientEndpoint::Connect(const ConnectTarget& t) {
     std::lock_guard<std::mutex> lk(mu_);
-    target_ = t;
+    nextTarget_ = t;
     connectRequested_ = true;
 }
 
@@ -132,7 +132,7 @@ void ClientEndpoint::SendFast(const Writer& w) {
 }
 
 void ClientEndpoint::SendQuality(const ClientCaps& c) {
-    caps_ = c;
+    SetCaps(c);
     Writer w;
     w.U16(proto::MSG_SET_QUALITY).U32(c.maxKbps).U16(c.fps).U16(c.maxW).U16(c.maxH).U8(c.mode).U8(c.flags).U8(c.codecPref)
         .U32(c.minKbps);
@@ -281,8 +281,13 @@ void ClientEndpoint::OnHelloAck(const Path& from, const uint8_t* p, size_t n) {
         w.Bytes(proof, 32);
     }
     w.U8(target_.rememberDevice ? 1 : 0);
-    w.U8(caps_.codecs).U16(caps_.maxW).U16(caps_.maxH).U16(caps_.fps).U32(caps_.maxKbps).U8(caps_.mode).U8(caps_.flags).U8(caps_.codecPref)
-        .U32(caps_.minKbps).U8(caps_.deviceKind);
+    ClientCaps caps;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        caps = caps_;
+    }
+    w.U8(caps.codecs).U16(caps.maxW).U16(caps.maxH).U16(caps.fps).U32(caps.maxKbps).U8(caps.mode).U8(caps.flags).U8(caps.codecPref)
+        .U32(caps.minKbps).U8(caps.deviceKind);
     // Signed control: hand the host our certificate chain (it may have no other way to learn it).
     w.U32((uint32_t)target_.trustBundle.size()).Bytes(target_.trustBundle.data(), target_.trustBundle.size());
 
@@ -315,7 +320,7 @@ void ClientEndpoint::OnMessage(uint8_t stream, const uint8_t* m, size_t n) {
                 conn_.reset();
                 return;
             }
-            FLOG("connected via %s%s", conn_->GetPath().Str().c_str(), paired_ ? " (device paired)" : "");
+            FLOG("connected via %s%s", path_.Str().c_str(), paired_ ? " (device paired)" : "");
             if (cb_.onHostKey) cb_.onHostKey(target_.pinnedKey);
             SetState(ClientState::Connected);
             return;
@@ -347,13 +352,20 @@ void ClientEndpoint::OnPeer(const Path& from, const uint8_t* p, size_t n) {
             phaseStartUs_ = NowUs();
             SetState(ClientState::Handshaking);
             SendHello();
-        } else if (state_ == ClientState::Connected && conn_ && conn_->GetPath().relay) {
-            // Late punch success: leave the relay. The host follows when it sees our direct packets.
-            FLOG("upgrading from relay to direct path %s", from.Str().c_str());
-            conn_->SetPath(from);
-            uint8_t t[8];
-            Put64(t, NowUs());
-            conn_->Send(proto::CH_PING, t, 8);
+        } else if (state_ == ClientState::Connected) {
+            std::shared_ptr<Connection> c;  // Disconnect() may drop it from another thread at any time
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                c = conn_;
+            }
+            if (c && c->GetPath().relay) {
+                // Late punch success: leave the relay. The host follows when it sees our direct packets.
+                FLOG("upgrading from relay to direct path %s", from.Str().c_str());
+                c->SetPath(from);
+                uint8_t t[8];
+                Put64(t, NowUs());
+                c->Send(proto::CH_PING, t, 8);
+            }
         }
         break;
     }
@@ -453,6 +465,7 @@ void ClientEndpoint::Run() {
             std::lock_guard<std::mutex> lk(mu_);
             if (connectRequested_) {
                 connectRequested_ = false;
+                target_ = nextTarget_;
                 start = true;
             }
         }
@@ -529,7 +542,14 @@ void ClientEndpoint::Run() {
             if (age > 10000000) SetState(ClientState::Failed, FailReason::HostUnreachable);
             break;
         case ClientState::Authenticating:
-            if (conn_) conn_->Tick(now);
+            {
+                std::shared_ptr<Connection> c;
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    c = conn_;
+                }
+                if (c) c->Tick(now);
+            }
             if (age > 20000000) SetState(ClientState::Failed, FailReason::Timeout);
             break;
         case ClientState::Connected: {

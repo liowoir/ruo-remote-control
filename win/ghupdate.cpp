@@ -1,6 +1,8 @@
 #include "ghupdate.h"
 #include "winutil.h"
+#include "../core/crypto.h"
 #include "../core/platform.h"
+#include <bcrypt.h>
 #include <wincrypt.h>
 #include <winhttp.h>
 #include <cstdio>
@@ -24,18 +26,18 @@ struct Url {
 
 bool Crack(const std::wstring& u, Url* out) {
     URL_COMPONENTS c{sizeof c};
-    static wchar_t host[256], path[8192], extra[8192];
-    c.lpszHostName = host;
-    c.dwHostNameLength = (DWORD)std::size(host);
-    c.lpszUrlPath = path;
-    c.dwUrlPathLength = (DWORD)std::size(path);
-    c.lpszExtraInfo = extra;
-    c.dwExtraInfoLength = (DWORD)std::size(extra);
+    std::vector<wchar_t> host(256), path(8192), extra(8192);
+    c.lpszHostName = host.data();
+    c.dwHostNameLength = (DWORD)host.size();
+    c.lpszUrlPath = path.data();
+    c.dwUrlPathLength = (DWORD)path.size();
+    c.lpszExtraInfo = extra.data();
+    c.dwExtraInfoLength = (DWORD)extra.size();
     if (!WinHttpCrackUrl(u.c_str(), 0, 0, &c)) return false;
     out->https = c.nScheme == INTERNET_SCHEME_HTTPS;
-    out->host.assign(host, c.dwHostNameLength);
-    out->path.assign(path, c.dwUrlPathLength);
-    out->path.append(extra, c.dwExtraInfoLength);
+    out->host.assign(host.data(), c.dwHostNameLength);
+    out->path.assign(path.data(), c.dwUrlPathLength);
+    out->path.append(extra.data(), c.dwExtraInfoLength);
     out->port = c.nPort;
     return true;
 }
@@ -69,7 +71,11 @@ int Get(const Url& u, const std::wstring& headers, std::string* body, FILE* file
             std::vector<char> buf(65536);
             for (;;) {
                 DWORD got = 0;
-                if (!WinHttpReadData(r, buf.data(), (DWORD)buf.size(), &got) || !got) break;
+                if (!WinHttpReadData(r, buf.data(), (DWORD)buf.size(), &got)) {
+                    status = 0;  // cut off half way
+                    break;
+                }
+                if (!got) break;
                 if (file) {
                     if (fwrite(buf.data(), 1, got, file) != got) {
                         status = 0;
@@ -108,6 +114,24 @@ std::string JsonStr(const std::string& j, const char* key, size_t from = 0, size
     if (e == std::string::npos) return {};
     if (at) *at = p;
     return j.substr(p + 1, e - p - 1);
+}
+
+// SHA-256 of a file as lower-case hex ("" on any error).
+std::string FileSha256(const std::wstring& path) {
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return {};
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    uint8_t out[32];
+    bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 && BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0;
+    std::vector<uint8_t> buf(65536);
+    size_t n;
+    while (ok && (n = fread(buf.data(), 1, buf.size(), f)) > 0) ok = BCryptHashData(h, buf.data(), (ULONG)n, 0) == 0;
+    ok = ok && !ferror(f) && BCryptFinishHash(h, out, 32, 0) == 0;
+    if (h) BCryptDestroyHash(h);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    fclose(f);
+    return ok ? Hex(out, 32) : std::string();
 }
 
 std::wstring HttpError(int status) {
@@ -167,7 +191,13 @@ bool Latest(const std::string& token, Release* out, std::wstring* err, const cha
         size_t at = 0;
         std::string url = JsonStr(body, "url", p, &at);
         if (url.empty()) break;
-        if (url.find("/releases/assets/") != std::string::npos && JsonStr(body, "name", at) == asset) out->assetUrl = url;
+        if (url.find("/releases/assets/") != std::string::npos && JsonStr(body, "name", at) == asset) {
+            out->assetUrl = url;
+            // "digest": "sha256:<hex>" of this asset (browser_download_url is the last field of each one)
+            size_t dp = 0, end = body.find("\"browser_download_url\"", at);
+            std::string d = JsonStr(body, "digest", at, &dp);
+            if (d.compare(0, 7, "sha256:") == 0 && dp < end) out->sha256 = d.substr(7);
+        }
         p = at + 1;
     }
     if (out->version.empty() || out->assetUrl.empty()) {
@@ -179,7 +209,7 @@ bool Latest(const std::string& token, Release* out, std::wstring* err, const cha
 
 bool Download(const std::string& token, const Release& r, const std::wstring& path, std::wstring* err) {
     Url u;
-    if (!Crack(Wide(r.assetUrl), &u)) {
+    if (!Crack(Wide(r.assetUrl), &u) || !u.https || _wcsicmp(u.host.c_str(), kHost)) {  // (the token goes there)
         *err = L"下載網址錯誤";
         return false;
     }
@@ -188,7 +218,7 @@ bool Download(const std::string& token, const Release& r, const std::wstring& pa
     int st = Get(u, ApiHeaders(token, L"application/octet-stream"), &body, nullptr, &loc);
     if (st >= 300 && st < 400 && !loc.empty()) {
         Url signedUrl;
-        if (!Crack(loc, &signedUrl)) {
+        if (!Crack(loc, &signedUrl) || !signedUrl.https) {
             *err = L"下載網址錯誤";
             return false;
         }
@@ -209,6 +239,13 @@ bool Download(const std::string& token, const Release& r, const std::wstring& pa
         DeleteFileW(path.c_str());
         *err = HttpError(st);
         FWARN("github: download -> HTTP %d", st);
+        return false;
+    }
+    if (r.sha256.empty()) FWARN("github: the release lists no checksum");
+    else if (FileSha256(path) != r.sha256) {
+        DeleteFileW(path.c_str());
+        *err = L"下載的檔案不完整或被改過（校驗碼不符），沒有安裝";
+        FWARN("github: checksum mismatch, download thrown away");
         return false;
     }
     return true;

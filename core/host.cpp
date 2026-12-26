@@ -186,6 +186,9 @@ void HostEndpoint::OnHello(const Path& from, const uint8_t* p, size_t n) {
     r.Bytes(nonce, 16);
     r.Bytes(idPk, 32);
     std::string name = r.Str8();
+    bool blocked = false;
+    for (char& c : name)  // it ends up in logs, the connection record and dialogs: no line breaks or control codes
+        if ((unsigned char)c < 0x20 || c == 0x7f) c = ' ';
     if (!r.ok()) return;
     if (ver != proto::kVersion) {
         uint8_t rej[2] = {proto::PKT_REJECT, proto::REJ_VERSION};
@@ -200,16 +203,26 @@ void HostEndpoint::OnHello(const Path& from, const uint8_t* p, size_t n) {
                 tr_.SendPath(from, peer.helloAck.data(), peer.helloAck.size());  // our ACK was lost
                 return;
             }
-        auto prune = [&](std::vector<uint64_t>& v, uint64_t age) {
-            v.erase(std::remove_if(v.begin(), v.end(), [&](uint64_t t) { return now - t > age; }), v.end());
-        };
-        prune(helloTimes_, 10000000);
-        if (now < blockedUntilUs_ || helloTimes_.size() >= 30) {
+        helloTimes_.erase(std::remove_if(helloTimes_.begin(), helloTimes_.end(), [&](auto& t) { return now - t.first > 10000000; }),
+                          helloTimes_.end());
+        // One noisy address must not use up everybody's share.
+        size_t same = 0;
+        for (auto& t : helloTimes_) same += t.second == from.addr.ip;
+        blocked = now < blockedUntilUs_;
+        if (same >= 30 || helloTimes_.size() >= 60) {
             uint8_t rej[2] = {proto::PKT_REJECT, proto::REJ_RATE};
             tr_.SendPath(from, rej, 2);
             return;
         }
-        helloTimes_.push_back(now);
+        helloTimes_.push_back({now, from.addr.ip});
+    }
+    // Only now, behind the limit: this asks the app, which reads files and checks signatures.
+    bool trusted = (cb_.isTrusted && cb_.isTrusted(idPk)) || LanTrusted(from);
+    // Somebody guessing passwords must not lock the owner out: devices we know may still come in, by key only.
+    if (blocked && !trusted) {
+        uint8_t rej[2] = {proto::PKT_REJECT, proto::REJ_RATE};
+        tr_.SendPath(from, rej, 2);
+        return;
     }
 
     uint32_t connId;
@@ -219,7 +232,6 @@ void HostEndpoint::OnHello(const Path& from, const uint8_t* p, size_t n) {
     hk.Generate();
     uint8_t hostNonce[16];
     RandomBytes(hostNonce, 16);
-    bool trusted = (cb_.isTrusted && cb_.isTrusted(idPk)) || LanTrusted(from);
     Writer ack;
     ack.U8(proto::PKT_HELLO_ACK).U8(proto::kVersion).U32(connId).Bytes(hk.pk, 32).Bytes(hostNonce, 16)
         .Bytes(cfg_.identity.pk, 32).U8(trusted ? 1 : 0).Bytes(cfg_.pwSalt, 16);
@@ -236,6 +248,8 @@ void HostEndpoint::OnHello(const Path& from, const uint8_t* p, size_t n) {
     peer.conn = std::make_shared<Connection>(&tr_, true, connId, h2c, c2h, from);
     Wipe(c2h, 32);
     Wipe(h2c, 32);
+    peer.conn->SetLoggedIn(false);
+    peer.keyOnly = blocked;
     peer.conn->SetCallbacks({
         [this, connId](uint8_t s, const uint8_t* m, size_t mn) {
             bool authed;
@@ -303,17 +317,21 @@ void HostEndpoint::OnAuth(uint32_t connId, const uint8_t* m, size_t n) {
     uint8_t t[32], pk[32];
     std::string name;
     std::shared_ptr<Connection> conn;
+    bool keyOnly;
     {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = peers_.find(connId);
-        if (it == peers_.end()) return;
+        // One attempt per handshake: more of them would be guesses the lock-out below never sees.
+        if (it == peers_.end() || it->second.tried) return;
+        it->second.tried = true;
+        keyOnly = it->second.keyOnly || NowUs() < blockedUntilUs_;
         memcpy(t, it->second.transcript, 32);
         memcpy(pk, it->second.clientPk, 32);
         name = it->second.name;
         conn = it->second.conn;
     }
     auto devMsg = AuthMessage("flux-auth-dev", t);
-    bool ok = r.ok() && VerifySig(pk, sig, devMsg.data(), devMsg.size());
+    bool ok = r.ok() && VerifySig(pk, sig, devMsg.data(), devMsg.size()) && (method == 1 || !keyOnly);
     if (ok && method == 3) {  // a one-way PC's connection code
         uint8_t expect[32];
         uint32_t secret = pairSecret_;
@@ -387,6 +405,7 @@ void HostEndpoint::OnAuth(uint32_t connId, const uint8_t* m, size_t n) {
         auto it = peers_.find(connId);
         if (it == peers_.end()) return;
         it->second.authed = true;
+        conn->SetLoggedIn(true);
         it->second.noVideo = (caps.flags & proto::QF_NO_VIDEO) != 0;
         path = it->second.conn->GetPath().Str();
     }
@@ -444,7 +463,10 @@ void HostEndpoint::OnPeer(const Path& from, const uint8_t* p, size_t n) {
         }
         break;
     case proto::PKT_DISCOVER:
-        if (n >= 5 && !memcmp(p + 1, proto::kMagic, 4) && !from.relay) {
+        // Only answer the local / virtual / Tailscale networks: the name and ID are nobody else's business, and a
+        // forged source address must not turn this PC into a reflector.
+        if (n >= 5 && !memcmp(p + 1, proto::kMagic, 4) && !from.relay &&
+            (IsPrivateIp(from.addr.ip) || OnLocalSubnet(from.addr.ip))) {
             Writer w;
             w.U8(proto::PKT_DISCOVER_REPLY).Bytes(proto::kMagic, 4).U16(tr_.Port()).Str8(cfg_.hostId).Str8(cfg_.name)
                 .Bytes(cfg_.identity.pk, 32).Str8(cfg_.version).U8(cfg_.kind);

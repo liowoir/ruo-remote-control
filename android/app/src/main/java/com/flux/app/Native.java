@@ -33,6 +33,7 @@ public final class Native {
     // ---- signed control (core/trust.h); certs / revokes are the hex payloads of the account's notes
     public static native boolean trustValid(String rootHex, String[] certs, String[] revokes, String subjectHex, int role);
     public static native String[] trustSubjects(String rootHex, String[] certs, String[] revokes, int role);
+    public static native String[] trustPrune(String rootHex, String[] certs, String[] revokes);  // "c <hex>" / "v <hex>"
     public static native String[] trustRootNote(String note);  // {root, signer} or null
     public static native String trustCode(int kind, String subjectHex, String hostHex, String rootHex);
     public static native String trustOwnerHash(String sub);

@@ -86,24 +86,26 @@ LRESULT CALLBACK PopupProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 void ShowPopup(const trustsync::Pending& p, bool sameCode) {
     auto* pp = new Popup{p};
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW, L"RRCTrustPopup", L"RRC：新裝置要求核准",
-                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, S(540), S(330), nullptr, nullptr, g_inst, nullptr);
+                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, S(540), S(390), nullptr, nullptr, g_inst, nullptr);
     SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)pp);
     std::wstring who = p.kind == trustsync::KIND_WEB ? L"一個瀏覽器（" + win::Wide(p.name.substr(0, p.name.find(" →"))) + L"）"
                                                       : L"「" + win::Wide(p.name) + L"」";
     std::wstring target = p.kind == trustsync::KIND_WEB ? L"\r\n要控制的電腦：" + win::Wide(p.hostLabel) : L"";
-    std::wstring text = who + KindText(p.kind) + L"。" + target + L"\r\n\r\n確認碼：" + win::Wide(p.code) +
+    std::wstring text = sameCode ? L"⚠ 有兩個要求的確認碼一樣，其中一個可能是假冒的：兩個都按「拒絕」，再重新申請。\r\n\r\n" : L"";
+    text += who + KindText(p.kind) + L"。" + target + L"\r\n\r\n確認碼：" + win::Wide(p.code) +
                         L"\r\n\r\n只有在那台裝置（或瀏覽器）上顯示的確認碼和這裡完全相同時才按「核准」。不認得就按「拒絕」。";
     if (p.kind == trustsync::KIND_FULL)
         text += L"\r\n⚠ 核准後它能控制你所有的電腦和手機。只核准你自己剛裝好、正在等核准的那台。";
-    if (sameCode) text += L"\r\n⚠ 有兩個要求的確認碼一樣，其中一個可能是假冒的：兩個都按「拒絕」，再重新申請。";
+    text += L"（對方只顯示前 6 位數字的話，是舊版 RRC：請先把它更新到最新版再核准。）";
+
     auto mk = [&](const wchar_t* cls, const wchar_t* t, DWORD style, int x, int y, int w, int hh, int id) {
         HWND c = CreateWindowExW(0, cls, t, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(hh), h, (HMENU)(INT_PTR)id, g_inst, nullptr);
         SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
     };
-    mk(L"STATIC", text.c_str(), 0, 16, 14, 500, 200, 10);
-    mk(L"BUTTON", L"核准", WS_TABSTOP, 16, 230, 120, 36, 1);
-    mk(L"BUTTON", L"拒絕", WS_TABSTOP, 146, 230, 120, 36, 2);
-    mk(L"BUTTON", L"稍後", WS_TABSTOP, 276, 230, 120, 36, 3);
+    mk(L"STATIC", text.c_str(), 0, 16, 14, 500, 266, 10);
+    mk(L"BUTTON", L"核准", WS_TABSTOP, 16, 292, 120, 36, 1);
+    mk(L"BUTTON", L"拒絕", WS_TABSTOP, 146, 292, 120, 36, 2);
+    mk(L"BUTTON", L"稍後", WS_TABSTOP, 276, 292, 120, 36, 3);
     // Never steal focus (a game may be running): show without activating and flash the taskbar button.
     SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     FLASHWINFO fi{sizeof fi, h, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
@@ -115,9 +117,9 @@ LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_TRUST_REQUESTS) {
         std::unique_ptr<std::vector<trustsync::Pending>> v((std::vector<trustsync::Pending>*)lp);
         std::map<std::string, int> codes;
-        for (auto& p : *v) codes[p.code]++;
+        for (auto& p : *v) codes[p.code.substr(0, 7)]++;  // the six digits are all an older version shows
         for (auto& p : *v)
-            if (g_shown.insert(p.note).second) ShowPopup(p, codes[p.code] > 1);
+            if (g_shown.insert(p.note).second) ShowPopup(p, codes[p.code.substr(0, 7)] > 1);
         return 0;
     }
     if (m == WM_TRUST_DONE) {

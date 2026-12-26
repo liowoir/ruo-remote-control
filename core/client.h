@@ -61,7 +61,10 @@ public:
 
     void Discover();  // broadcast a LAN search now; replies arrive via onDiscovered
     void Connect(const ConnectTarget& t);
-    void SetCaps(const ClientCaps& caps) { caps_ = caps; }  // used by the next Connect()
+    void SetCaps(const ClientCaps& caps) {  // used by the next Connect()
+        std::lock_guard<std::mutex> lk(mu_);
+        caps_ = caps;
+    }
     // Applies quality settings to the live session too (MSG_SET_QUALITY).
     void SendQuality(const ClientCaps& caps);
     void Disconnect();
@@ -94,7 +97,8 @@ private:
     std::atomic<bool> running_{false};
 
     std::mutex mu_;
-    ConnectTarget target_;
+    ConnectTarget nextTarget_;  // set by Connect(), taken over by the network thread
+    ConnectTarget target_;      // network thread only
     std::atomic<ClientState> state_{ClientState::Idle};
     bool connectRequested_ = false;
     uint64_t phaseStartUs_ = 0, lastSendUs_ = 0, lastPunchUs_ = 0, punchUntilUs_ = 0;

@@ -98,7 +98,9 @@ static void LoadSettings(int argc, wchar_t** argv) {
         if (ini["max_mbps"].empty() || ini["max_mbps"] == "80") ini["max_mbps"] = "300";
         ini["cfg_version"] = "2";
     }
-    if (ini["lan_trust"].empty()) ini["lan_trust"] = "1";  // testing phase: same-subnet devices need no password
+    // Off for new installs: with it on, every device on the same network gets in without a password. (PCs installed
+    // before 0.9.56 have a stored "1" and keep it.)
+    if (ini["lan_trust"].empty()) ini["lan_trust"] = "0";
     if (!arg(L"--lan-trust").empty()) ini["lan_trust"] = arg(L"--lan-trust");
     win::SaveIni(g_set.iniPath, ini);
 
@@ -109,9 +111,13 @@ static void LoadSettings(int argc, wchar_t** argv) {
     c.password = ini["password"];
     memcpy(c.pwSalt, salt, 16);
     c.server = ini["server"];
-    c.port = (uint16_t)std::stoi(arg(L"--port").empty() ? std::to_string(proto::kHostPort) : arg(L"--port"));
-    c.startKbps = (uint32_t)std::stoi(ini["start_mbps"]) * 1000;
-    c.maxKbps = (uint32_t)std::stoi(ini["max_mbps"]) * 1000;
+    auto num = [](const std::string& s, int def, int lo, int hi) {  // a damaged host.ini must not stop the host
+        int v = std::atoi(s.c_str());
+        return v < lo || v > hi ? def : v;
+    };
+    c.port = (uint16_t)num(arg(L"--port"), proto::kHostPort, 1, 65535);
+    c.startKbps = (uint32_t)num(ini["start_mbps"], 50, 1, 2000) * 1000;
+    c.maxKbps = (uint32_t)num(ini["max_mbps"], 300, 1, 2000) * 1000;
     // Once an owner Google account is bound (host.ini owner_sub), strangers get in only by proving that account:
     // LAN trust and password logins are off.
     bool owned = !ini["owner_sub"].empty();
@@ -154,7 +160,9 @@ static std::string HostAction(uint32_t connId, uint8_t a) {
         FLOG("client %u: open Task Manager", connId);
         SHELLEXECUTEINFOW se{sizeof se};
         se.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-        se.lpFile = L"taskmgr.exe";
+        std::wstring exe = win::SystemCommand(L"taskmgr.exe");
+        exe = exe.substr(1, exe.size() - 2);  // without the quotes
+        se.lpFile = exe.c_str();
         se.nShow = SW_SHOWNORMAL;
         if (!ShellExecuteExW(&se)) {
             FWARN("Task Manager: ShellExecuteEx failed (%lu)", GetLastError());
@@ -1399,7 +1407,10 @@ static void OpenLauncherUnelevated() {
     // can't drag files into it). Explorer starts it as the normal user.
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
-    ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"\"" + std::wstring(self) + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+    wchar_t windir[MAX_PATH];
+    UINT n = GetSystemWindowsDirectoryW(windir, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    ShellExecuteW(nullptr, L"open", (std::wstring(windir) + L"\\explorer.exe").c_str(), (L"\"" + std::wstring(self) + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
 }
 
 static LRESULT CALLBACK TrayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1709,8 +1720,12 @@ static void StartWeb() {
         static std::mutex mu;
         static std::map<std::string, std::pair<uint64_t, std::string>> asked;
         std::lock_guard<std::mutex> lk(mu);
-        auto& a = asked[token];
         uint64_t now = NowMs();
+        if (!asked.count(token) && asked.size() >= 32) {  // every new token writes a request to the account: limit them
+            for (auto it = asked.begin(); it != asked.end();) it = now - it->second.first > 600000 ? asked.erase(it) : std::next(it);
+            if (asked.size() >= 32) return 7;
+        }
+        auto& a = asked[token];
         if (a.second.empty() || now - a.first > 600000) {
             std::wstring err;
             std::string c = trustsync::Request(trustsync::KIND_WEB, subj, g_set.cfg.identity.pk, "網頁 · " + user + " → " + g_set.cfg.name, &err);
@@ -1722,9 +1737,11 @@ static void StartWeb() {
         return 7;
     };
     h.oneWay = kOwsBuild;
-    if (!g_web.Start(port, h)) return;
-    FLOG("web: listening on 127.0.0.1:%u (published to the tailnet with `tailscale serve`, https port %u)", port, httpsPort);
-    std::thread([port, httpsPort] {
+    std::thread([port, httpsPort, h] {
+        // Right after an update the old process may still be letting go of the port: keep trying.
+        while (g_running && !g_web.Start(port, h)) Sleep(5000);
+        if (!g_running) return;
+        FLOG("web: listening on 127.0.0.1:%u (published to the tailnet with `tailscale serve`, https port %u)", port, httpsPort);
         bool logged = false;
         std::string lastWhy;
         while (g_running) {

@@ -63,6 +63,8 @@ std::vector<Addr> BroadcastAddrs(uint16_t port);  // per-interface subnet broadc
 std::vector<Addr> SubnetHostAddrs(uint16_t port, size_t maxPerSubnet);
 // True if ip (network order) is this machine or sits inside one of this machine's interface subnets.
 bool OnLocalSubnet(uint32_t ip);
+// True for private, link-local, loopback and carrier-NAT / Tailscale (100.64/10) addresses (network order).
+bool IsPrivateIp(uint32_t ip);
 
 bool NetInit();
 

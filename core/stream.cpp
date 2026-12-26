@@ -7,7 +7,6 @@
 namespace flux {
 
 static constexpr size_t kFrag = 1100;
-static constexpr uint32_t kRecvWindow = 16384;
 
 void ReliableStream::Send(const void* msg, size_t n) {
     const uint8_t* p = (const uint8_t*)msg;
@@ -151,13 +150,21 @@ void ReliableStream::OnData(const uint8_t* p, size_t n, const Deliver& deliver) 
         std::lock_guard<std::mutex> lk(mu_);
         uint32_t ahead = seq - expected_;
         bool inOrder = seq == expected_;
-        if (ahead < kRecvWindow && !pending_.count(seq)) pending_[seq].assign(p + 4, p + n);
+        const uint32_t window = window_;
+        if (ahead < window && !pending_.count(seq)) pending_[seq].assign(p + 4, p + n);
         for (auto it = pending_.find(expected_); it != pending_.end(); it = pending_.find(expected_)) {
             uint8_t flags = it->second[0];
-            if (flags & 1) assembling_.clear();
-            assembling_.insert(assembling_.end(), it->second.begin() + 1, it->second.end());
+            if (flags & 1) {
+                assembling_.clear();
+                skipping_ = false;
+            }
+            if (!skipping_ && assembling_.size() + it->second.size() > maxMessage_) {
+                skipping_ = true;
+                std::vector<uint8_t>().swap(assembling_);
+            }
+            if (!skipping_) assembling_.insert(assembling_.end(), it->second.begin() + 1, it->second.end());
             if (flags & 2) {
-                ready.push_back(std::move(assembling_));
+                if (!skipping_) ready.push_back(std::move(assembling_));
                 assembling_.clear();
             }
             pending_.erase(it);
@@ -165,7 +172,7 @@ void ReliableStream::OnData(const uint8_t* p, size_t n, const Deliver& deliver) 
         }
         unacked_++;
         // Control traffic is acked at once; bulk acks every 8 packets (or 2 ms, see Tick) unless out of order.
-        if (!bulk_ || !inOrder || unacked_ >= 8 || ahead >= kRecvWindow) SendAckLocked();
+        if (!bulk_ || !inOrder || unacked_ >= 8 || ahead >= window) SendAckLocked();
     }
     for (auto& m : ready) deliver(m.data(), m.size());
 }

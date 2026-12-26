@@ -140,6 +140,7 @@ static void OnControl(const uint8_t* m, size_t n) {
         uint32_t id = r.U32();
         int kind = r.U8(), w = r.U16(), h = r.U16(), pitch = r.U16(), hx = r.U16(), hy = r.U16();
         if (!r.ok() || w <= 0 || h <= 0 || w > 256 || h > 512 || r.left() < (size_t)pitch * h) break;
+        if (pitch < (kind == 1 ? (w + 7) / 8 : w * 4) || (kind == 1 && h < 2)) break;  // rows past the end of the message
         auto argb = ToArgb(kind, w, h, pitch, r.cur());
         int outH = (int)(argb.size() / w);
         jintArray arr = e->NewIntArray((jsize)argb.size());
@@ -545,6 +546,22 @@ JFN(jobjectArray, trustSubjects)(JNIEnv* e, jclass, jstring rootHex, jobjectArra
             std::string h = Hex(c.subject, 32);
             if (std::find(out.begin(), out.end(), h) == out.end()) out.push_back(h);
         }
+    jobjectArray a = e->NewObjectArray((jsize)out.size(), e->FindClass("java/lang/String"), nullptr);
+    for (size_t i = 0; i < out.size(); i++) {
+        jstring s = e->NewStringUTF(out[i].c_str());
+        e->SetObjectArrayElement(a, (jsize)i, s);
+        e->DeleteLocalRef(s);
+    }
+    return a;
+}
+
+// The certificates and revocations worth keeping (some chain from the root leads to their issuer), as "c <hex>" / "v <hex>".
+JFN(jobjectArray, trustPrune)(JNIEnv* e, jclass, jstring rootHex, jobjectArray certs, jobjectArray revokes) {
+    trust::Store st = TrustStoreOf(e, rootHex, certs, revokes);
+    st.Prune();
+    std::vector<std::string> out;
+    for (auto& c : st.All()) out.push_back("c " + c.Encode());
+    for (auto& r : st.Revokes()) out.push_back("v " + r.Encode());
     jobjectArray a = e->NewObjectArray((jsize)out.size(), e->FindClass("java/lang/String"), nullptr);
     for (size_t i = 0; i < out.size(); i++) {
         jstring s = e->NewStringUTF(out[i].c_str());

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -46,6 +47,7 @@ private:
     std::atomic<bool> desktopSecure_{false}, stop_{false}, active_{false}, pollStarted_{false}, haveTarget_{false};
     std::atomic<LONG> tl_{0}, tt_{0}, tr_{0}, tb_{0};
     std::thread pollThread_;
+    std::mutex pipeMu_;  // input arrives on the network, queue and web threads
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
     uint64_t lastConnectAttemptUs_ = 0;
 };

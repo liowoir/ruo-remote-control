@@ -105,6 +105,8 @@ private:
     struct Peer {
         std::shared_ptr<Connection> conn;
         bool authed = false;
+        bool tried = false;    // sent its one login attempt
+        bool keyOnly = false;  // let in during a lock-out: device key only, no password / code
         uint8_t transcript[32]{};
         uint8_t clientPk[32]{};
         uint8_t clientNonce[16]{};
@@ -145,7 +147,8 @@ private:
     std::mutex mu_;
     std::map<uint32_t, Peer> peers_;
     std::vector<PunchJob> punch_;
-    std::vector<uint64_t> helloTimes_, failTimes_;
+    std::vector<std::pair<uint64_t, uint32_t>> helloTimes_;  // time, sender IP
+    std::vector<uint64_t> failTimes_;
     uint64_t blockedUntilUs_ = 0;
     std::string publicEp_;
     uint32_t lastKbps_ = 0;

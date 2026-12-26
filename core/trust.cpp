@@ -18,6 +18,8 @@ uint64_t GetU64(const uint8_t* p) {
 }
 std::string KeyOf(uint8_t role, const uint8_t subject[32]) { return std::to_string(role) + "-" + Hex(subject, 32); }
 
+const char kB32[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
 bool FromHexVec(const std::string& s, std::vector<uint8_t>* out) {
     if (s.size() % 2) return false;
     out->resize(s.size() / 2);
@@ -146,7 +148,14 @@ std::string ApprovalCode(uint8_t kind, const uint8_t subject[32], const uint8_t 
     for (int i = 0; i < 8; i++) x = (x << 8) | h[i];
     char buf[8];
     snprintf(buf, sizeof buf, "%06u", (unsigned)(x % 1000000));
-    return std::string(buf, 3) + " " + std::string(buf + 3, 3);
+    std::string code = std::string(buf, 3) + " " + std::string(buf + 3, 3);
+    m.insert(m.end(), {'|', '2'});
+    Hash(m.data(), m.size(), h, sizeof h);
+    for (int i = 0; i < 8; i++) {
+        if (i % 4 == 0) code += ' ';
+        code += kB32[h[i] & 31];
+    }
+    return code;
 }
 
 // ---------------------------------------------------------------- Store
@@ -154,6 +163,7 @@ std::string ApprovalCode(uint8_t kind, const uint8_t subject[32], const uint8_t 
 void Store::SetRoot(const uint8_t r[32]) {
     memcpy(root_, r, 32);
     hasRoot_ = true;
+    reachedOk_ = false;
 }
 
 bool Store::Add(const Cert& c) {
@@ -164,37 +174,80 @@ bool Store::Add(const Cert& c) {
     for (auto it = range.first; it != range.second; ++it)
         if (!memcmp(it->second.issuer, c.issuer, 32) && it->second.issued == c.issued) return false;
     certs_.emplace(c.Key(), c);
+    reachedOk_ = false;
     return true;
 }
 
 bool Store::AddRevoke(const Revoke& r) {
     auto m = r.Signed();
     if (!VerifySig(r.issuer, r.sig, m.data(), m.size())) return false;
+    // One per issuer: a worthless revocation planted first must not keep the real one out.
     std::string k = KeyOf(r.role, r.subject);
-    if (revokes_.count(k)) return false;
-    revokes_[k] = r;
+    auto range = revokes_.equal_range(k);
+    for (auto it = range.first; it != range.second; ++it)
+        if (!memcmp(it->second.issuer, r.issuer, 32)) return false;
+    revokes_.emplace(k, r);
     return true;
 }
 
-bool Store::ValidDepth(const uint8_t subject[32], uint8_t role, int depth) const {
-    if (!hasRoot_ || depth > 6) return false;
-    std::string k = KeyOf(role, subject);
-    auto rv = revokes_.find(k);
-    if (rv != revokes_.end()) {
-        // A revocation counts only if its issuer is the root or a valid controller.
-        const Revoke& r = rv->second;
-        if (!memcmp(r.issuer, root_, 32) || ValidDepth(r.issuer, ROLE_CONTROLLER, depth + 1)) return false;
+// Every controller a chain of certificates from the root leads to, revocations aside. Worked out from the root
+// downwards, so entries signed by strangers cost nothing, however many there are.
+const std::set<std::string>& Store::Reached() const {
+    if (reachedOk_) return reached_;
+    reached_.clear();
+    reachedOk_ = true;
+    if (!hasRoot_) return reached_;
+    std::multimap<std::string, const Cert*> byIssuer;
+    for (auto& [k, c] : certs_)
+        if (c.role == ROLE_CONTROLLER) byIssuer.emplace(std::string((const char*)c.issuer, 32), &c);
+    std::vector<std::string> level{std::string((const char*)root_, 32)};
+    for (int depth = 0; depth < 6 && !level.empty(); depth++) {
+        std::vector<std::string> next;
+        for (auto& issuer : level) {
+            auto range = byIssuer.equal_range(issuer);
+            for (auto it = range.first; it != range.second; ++it)
+                if (reached_.insert(it->second->Key()).second) next.push_back(std::string((const char*)it->second->subject, 32));
+        }
+        level.swap(next);
     }
-    auto range = certs_.equal_range(k);
-    for (auto it = range.first; it != range.second; ++it) {
-        const Cert& c = it->second;
-        if (!memcmp(c.issuer, root_, 32)) return true;
-        if (memcmp(c.issuer, subject, 32) && ValidDepth(c.issuer, ROLE_CONTROLLER, depth + 1)) return true;
-    }
-    return false;
+    return reached_;
 }
 
-bool Store::Valid(const uint8_t subject[32], uint8_t role) const { return ValidDepth(subject, role, 0); }
+bool Store::IssuerCounts(const uint8_t issuer[32]) const {
+    return hasRoot_ && (!memcmp(issuer, root_, 32) || Reached().count(KeyOf(ROLE_CONTROLLER, issuer)));
+}
+
+const Cert* Store::ValidCert(const uint8_t subject[32], uint8_t role, Path& path) const {
+    if (!hasRoot_ || path.size() > 6) return nullptr;
+    std::string k = KeyOf(role, subject);
+    if (std::find(path.begin(), path.end(), k) != path.end()) return nullptr;
+    path.push_back(k);
+    auto issuerOk = [&](const uint8_t issuer[32]) {
+        return !memcmp(issuer, root_, 32) || (IssuerCounts(issuer) && ValidCert(issuer, ROLE_CONTROLLER, path));
+    };
+    const Cert* found = nullptr;
+    bool revoked = false;
+    auto rv = revokes_.equal_range(k);
+    for (auto it = rv.first; it != rv.second && !revoked; ++it) revoked = issuerOk(it->second.issuer);
+    if (!revoked) {
+        auto range = certs_.equal_range(k);
+        for (auto it = range.first; it != range.second && !found; ++it)
+            if (issuerOk(it->second.issuer)) found = &it->second;
+    }
+    path.pop_back();
+    return found;
+}
+
+bool Store::Valid(const uint8_t subject[32], uint8_t role) const {
+    Path path;
+    return ValidCert(subject, role, path) != nullptr;
+}
+
+void Store::Prune() {
+    if (!hasRoot_) return;
+    for (auto it = certs_.begin(); it != certs_.end();) it = IssuerCounts(it->second.issuer) ? std::next(it) : certs_.erase(it);
+    for (auto it = revokes_.begin(); it != revokes_.end();) it = IssuerCounts(it->second.issuer) ? std::next(it) : revokes_.erase(it);
+}
 
 bool Store::ValidHex(const std::string& subjectHex, uint8_t role) const {
     uint8_t pk[32];
@@ -214,28 +267,21 @@ std::vector<Revoke> Store::Revokes() const {
 }
 
 std::string Store::Name(const uint8_t subject[32], uint8_t role) const {
-    if (!Valid(subject, role)) return "";
-    auto range = certs_.equal_range(KeyOf(role, subject));
-    return range.first == range.second ? "" : range.first->second.name;
+    Path path;
+    const Cert* c = ValidCert(subject, role, path);  // the name its approver signed, not somebody else's
+    return c ? c->name : "";
 }
 
 std::vector<Cert> Store::Chain(const uint8_t subject[32], uint8_t role) const {
     std::vector<Cert> out;
+    Path path;  // the way down to `subject`: a chain never passes the same device twice
     const uint8_t* cur = subject;
     uint8_t want = role;
-    for (int depth = 0; depth <= 6; depth++) {
-        if (!ValidDepth(cur, want, depth)) return {};
-        const Cert* pick = nullptr;
-        auto range = certs_.equal_range(KeyOf(want, cur));
-        for (auto it = range.first; it != range.second && !pick; ++it) {
-            const Cert& c = it->second;
-            if (!memcmp(c.issuer, root_, 32) || (memcmp(c.issuer, cur, 32) && ValidDepth(c.issuer, ROLE_CONTROLLER, depth + 1)))
-                pick = &c;
-        }
-        if (!pick) return {};
-        out.push_back(*pick);
-        if (!memcmp(pick->issuer, root_, 32)) return out;
-        cur = out.back().issuer;
+    while (const Cert* c = ValidCert(cur, want, path)) {
+        out.push_back(*c);
+        if (!memcmp(c->issuer, root_, 32)) return out;
+        path.push_back(c->Key());
+        cur = c->issuer;
         want = ROLE_CONTROLLER;
     }
     return {};
@@ -247,7 +293,22 @@ std::string MakeBundle(const Store& st, const uint8_t subject[32]) {
     if (chain.empty()) return "";
     std::string t = "r " + Hex(st.Root(), 32) + "\n";
     for (auto& c : chain) t += "c " + c.Encode() + "\n";
-    for (auto& r : st.Revokes()) t += "v " + r.Encode() + "\n";
+    // Only revocations that can count: older peers keep just the first one they see per device. The receiver needs the
+    // issuer's certificates as well to believe one, unless it knows them already.
+    for (auto& r : st.Revokes()) {
+        std::string add;
+        if (memcmp(r.issuer, st.Root(), 32)) {
+            auto by = st.Chain(r.issuer, ROLE_CONTROLLER);
+            if (by.empty()) continue;
+            for (auto& c : by) {
+                std::string line = "c " + c.Encode() + "\n";
+                if (t.find(line) == std::string::npos && add.find(line) == std::string::npos) add += line;
+            }
+        }
+        add += "v " + r.Encode() + "\n";
+        if (t.size() + add.size() > 60 * 1024) break;  // a login message holds 64 KB
+        t += add;
+    }
     return t;
 }
 
@@ -285,8 +346,6 @@ void Store::Load(const std::string& text) {
         p = e + 1;
     }
 }
-
-static const char kB32[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 static void PairFp(const uint8_t hostPk[32], uint8_t fp[5]) {
     std::string m = "rrc-pair-fp-v1" + std::string((const char*)hostPk, 32);

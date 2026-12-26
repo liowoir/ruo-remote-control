@@ -57,7 +57,7 @@ git add -A
 if ($LASTEXITCODE -ne 0) { Fail "git add" }
 git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
-    $msg = "${tag}: $Notes`n`nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+    $msg = "${tag}: $Notes`n`nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
     git commit -q -m $msg
     if ($LASTEXITCODE -ne 0) { Fail "git commit" }
 }

@@ -10,6 +10,7 @@
 #include "../win/winutil.h"
 #include <algorithm>
 #include <dwmapi.h>
+#include <aclapi.h>
 #include <sddl.h>
 #include <set>
 #include <userenv.h>
@@ -194,12 +195,27 @@ bool SecureInputClient::Active() {
     return active_;
 }
 
+static bool OwnedByAdminOrSystem(HANDLE h) {
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetSecurityInfo(h, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd) != ERROR_SUCCESS) return false;
+    bool ok = owner && (IsWellKnownSid(owner, WinLocalSystemSid) || IsWellKnownSid(owner, WinBuiltinAdministratorsSid));
+    LocalFree(sd);
+    return ok;
+}
+
 void SecureInputClient::Connect() {
     uint64_t now = NowUs();
     if (now - lastConnectAttemptUs_ < 1000000) return;  // the helper/service may not be installed: don't spin
     lastConnectAttemptUs_ = now;
-    HANDLE p = CreateFileW(kPipeName, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    // Identification only: whoever serves the pipe must not be able to act with this (elevated) process's rights.
+    HANDLE p = CreateFileW(kPipeName, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
     if (p != INVALID_HANDLE_VALUE) {
+        if (!OwnedByAdminOrSystem(p)) {  // a program without admin rights took the name first: it would see the keystrokes
+            FWARN("secure-input: the pipe was not made by the helper -- not using it");
+            CloseHandle(p);
+            return;
+        }
         pipe_ = p;
         FLOG("secure-input: connected to the helper's pipe");
     } else {
@@ -208,6 +224,7 @@ void SecureInputClient::Connect() {
 }
 
 bool SecureInputClient::Send(const uint8_t* frame, size_t n) {
+    std::lock_guard<std::mutex> lk(pipeMu_);
     if (pipe_ == INVALID_HANDLE_VALUE) Connect();
     if (pipe_ == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
@@ -262,11 +279,18 @@ struct HeldState {
 };
 
 bool SwitchToInputDesktop() {
+    // The desktop a thread is on cannot be closed: keep its handle and close the one before it instead. (Closing the
+    // new one right away failed silently and leaked a handle for every single input message.)
+    static HDESK current = nullptr;  // only the helper's pipe thread injects
     HDESK d = OpenInputDesktop(0, FALSE, GENERIC_ALL);
     if (!d) return false;
-    bool ok = SetThreadDesktop(d);
-    CloseDesktop(d);
-    return ok;
+    if (!SetThreadDesktop(d)) {
+        CloseDesktop(d);
+        return false;
+    }
+    if (current) CloseDesktop(current);
+    current = d;
+    return true;
 }
 
 void InjectKey(uint32_t conn, uint16_t scan, bool ext, bool down, HeldState& hs) {
@@ -448,13 +472,17 @@ int RunSecureInputHelperMain() {
     ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &sd, nullptr);
     SECURITY_ATTRIBUTES sa{sizeof sa, sd, FALSE};
     HeldState hs;
+    // One pipe for the helper's whole life, and it must be the first of that name: nobody can put their own in between.
+    HANDLE pipe = INVALID_HANDLE_VALUE;
     for (;;) {
-        HANDLE pipe = CreateNamedPipeW(kPipeName, PIPE_ACCESS_INBOUND, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-                                        PIPE_UNLIMITED_INSTANCES, 0, 4096, 0, &sa);
         if (pipe == INVALID_HANDLE_VALUE) {
-            FWARN("secinput: CreateNamedPipe failed (%lu)", GetLastError());
-            Sleep(2000);
-            continue;
+            pipe = CreateNamedPipeW(kPipeName, PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 4096, 0, &sa);
+            if (pipe == INVALID_HANDLE_VALUE) {
+                FWARN("secinput: CreateNamedPipe failed (%lu)", GetLastError());
+                Sleep(2000);
+                continue;
+            }
         }
         BOOL connected = ConnectNamedPipe(pipe, nullptr) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
         if (connected) {
@@ -486,9 +514,10 @@ int RunSecureInputHelperMain() {
             // The host process vanished (closed, crashed, updated itself) -- never leave a key or button stuck
             // down on someone's secure desktop because the connection that was holding it went away.
             ReleaseEverythingLocal(hs);
+        } else {
+            Sleep(100);  // never spin on a pipe that cannot be connected
         }
         DisconnectNamedPipe(pipe);
-        CloseHandle(pipe);
     }
 }
 

@@ -12,6 +12,7 @@ bool SaveToken(const std::string& token);  // empty = remove
 struct Release {
     std::string version;   // "0.9.0" (tag "v0.9.0")
     std::string assetUrl;  // API url of the RRC.exe asset
+    std::string sha256;    // GitHub's checksum of it (hex; "" if the answer had none)
 };
 
 // Newest release. On failure returns false and fills *err (Chinese, for the status line).

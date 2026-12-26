@@ -28,7 +28,7 @@ public final class Updater {
     public static final String RELEASES_PAGE = "https://github.com/" + REPO + "/releases/latest";
     private static final String ASSET = "RRC-Android.apk";
 
-    public static final class Release { public String version = "", assetUrl = ""; }
+    public static final class Release { public String version = "", assetUrl = "", sha256 = ""; }
     public interface Checked { void checked(Release newer, String error); }  // newer == null: up to date (or error)
     public interface Progress { void progress(int percent); }
 
@@ -80,7 +80,10 @@ public final class Updater {
                 JSONArray assets = rel.optJSONArray("assets");
                 for (int i = 0; assets != null && i < assets.length(); i++) {
                     JSONObject a = assets.getJSONObject(i);
-                    if (ASSET.equals(a.optString("name"))) r.assetUrl = a.optString("url");
+                    if (!ASSET.equals(a.optString("name"))) continue;
+                    r.assetUrl = a.optString("url");
+                    String d = a.optString("digest", "");
+                    if (d.startsWith("sha256:")) r.sha256 = d.substring(7);
                 }
                 if (!newer(r.version, BuildConfig.VERSION_NAME)) { cb.checked(null, null); return; }
                 if (r.assetUrl.isEmpty()) { cb.checked(null, "v" + r.version + " 沒有附上手機版安裝檔"); return; }
@@ -96,6 +99,7 @@ public final class Updater {
         Context app = c.getApplicationContext();
         java.io.File apk = new java.io.File(app.getCacheDir(), "update.apk");
         try {
+            if (!r.assetUrl.startsWith("https://api.github.com/")) return "下載網址錯誤";  // (the token goes there)
             String tok = token(app);
             // The asset API answers with a redirect to signed storage, which must NOT get our Authorization header.
             HttpURLConnection h = open(r.assetUrl, tok, "application/octet-stream");
@@ -104,6 +108,7 @@ public final class Updater {
             if (code / 100 == 3) {
                 String loc = h.getHeaderField("Location");
                 h.disconnect();
+                if (loc == null || !loc.startsWith("https://")) return "下載網址錯誤";
                 h = (HttpURLConnection) new URL(loc).openConnection();
                 h.setConnectTimeout(15_000);
                 h.setReadTimeout(30_000);
@@ -111,16 +116,24 @@ public final class Updater {
             }
             if (code != 200) return "下載失敗（" + code + "）";
             long total = h.getContentLengthLong();
+            java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
             try (InputStream in = h.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
                 byte[] buf = new byte[64 * 1024];
                 long got = 0;
                 int n, last = -1;
                 while ((n = in.read(buf)) > 0) {
                     out.write(buf, 0, n);
+                    sha.update(buf, 0, n);
                     got += n;
                     int pct = total > 0 ? (int) (got * 100 / total) : 0;
                     if (pct != last && p != null) p.progress(last = pct);
                 }
+            }
+            StringBuilder hex = new StringBuilder();
+            for (byte b : sha.digest()) hex.append(String.format("%02x", b & 0xff));
+            if (!r.sha256.isEmpty() && !r.sha256.equalsIgnoreCase(hex.toString())) {
+                apk.delete();
+                return "下載的檔案不完整或被改過（校驗碼不符），沒有安裝";
             }
             PackageInstaller pi = app.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);

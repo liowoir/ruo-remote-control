@@ -14,6 +14,8 @@ namespace {
 constexpr int kResIndex = 301, kResIcon180 = 302, kResIcon512 = 303;
 constexpr size_t kMaxClients = 4;
 constexpr size_t kMaxMessage = 8 * 1024 * 1024;
+constexpr size_t kMaxLogin = 4096;  // the first message (browser token + password)
+constexpr int kMaxConnections = 64;  // open connections of any kind
 
 // ---------------------------------------------------------------- SHA-1 + base64 (WebSocket handshake only)
 struct Sha1 {
@@ -127,7 +129,7 @@ size_t FrameHeader(uint8_t op, size_t len, uint8_t* h) {
 
 // Reads one complete WebSocket message (reassembling fragments, answering pings is the caller's business via op).
 // Returns false on close / error. op = 2 binary, 1 text, 9 ping, 10 pong, 8 close.
-bool ReadMessage(SOCKET s, uint8_t* op, std::vector<uint8_t>* out, bool* timedOut) {
+bool ReadMessage(SOCKET s, uint8_t* op, std::vector<uint8_t>* out, bool* timedOut, size_t maxLen = kMaxMessage) {
     out->clear();
     *timedOut = false;
     bool first = true;
@@ -147,7 +149,7 @@ bool ReadMessage(SOCKET s, uint8_t* op, std::vector<uint8_t>* out, bool* timedOu
         else if (len == 127) { uint8_t b[8]; if (!RecvAll(s, b, 8)) return false; len = 0; for (int i = 0; i < 8; i++) len = len << 8 | b[i]; }
         uint8_t mask[4] = {};
         if (masked && !RecvAll(s, mask, 4)) return false;
-        if (len > kMaxMessage || out->size() + len > kMaxMessage) return false;
+        if (len > maxLen || out->size() + len > maxLen) return false;
         size_t at = out->size();
         out->resize(at + (size_t)len);
         if (len && !RecvAll(s, out->data() + at, (size_t)len)) return false;
@@ -167,11 +169,23 @@ std::wstring TailscaleExe() {
     const wchar_t* c[] = {L"C:\\Program Files\\Tailscale\\tailscale.exe", L"C:\\Program Files (x86)\\Tailscale\\tailscale.exe"};
     for (auto p : c)
         if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) return p;
-    return L"tailscale.exe";
+    return L"";  // never by bare name: this process is elevated and its own folder is searched first
+}
+
+// "https://pc.tailnet.ts.net:8443" / "pc.tailnet.ts.net:8443" -> is it a tailnet name?
+bool TailnetName(std::string s) {
+    s = Lower(s);
+    if (s.compare(0, 8, "https://") == 0) s = s.substr(8);
+    s = s.substr(0, s.find(':'));
+    for (char c : s)
+        if (!isalnum((unsigned char)c) && c != '.' && c != '-') return false;
+    return s.size() > 7 && s.compare(s.size() - 7, 7, ".ts.net") == 0;
 }
 
 // Runs the Tailscale CLI hidden and returns its stdout (empty on failure).
 std::string RunTailscale(const std::wstring& args, DWORD timeoutMs, DWORD* exitCode = nullptr) {
+    std::wstring exe = TailscaleExe();
+    if (exe.empty()) return {};
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
     if (!CreatePipe(&rd, &wr, &sa, 0)) return {};
@@ -181,7 +195,7 @@ std::string RunTailscale(const std::wstring& args, DWORD timeoutMs, DWORD* exitC
     si.wShowWindow = SW_HIDE;
     si.hStdOutput = si.hStdError = wr;
     PROCESS_INFORMATION pi{};
-    std::wstring line = L"\"" + TailscaleExe() + L"\" " + args;
+    std::wstring line = L"\"" + exe + L"\" " + args;
     if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(rd);
         CloseHandle(wr);
@@ -263,12 +277,17 @@ Au ParseAnnexB(const uint8_t* d, size_t n) {
 
 // ================================================================ WebGate
 
+WebGate::Client::~Client() {
+    if (opus) opus_decoder_destroy(opus);
+}
+
 bool WebGate::Start(uint16_t port, Hooks h) {
     h_ = std::move(h);
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return false;
     BOOL yes = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&yes, sizeof yes);
+    // (SO_REUSEADDR on Windows would let another program bind the same port and take the browsers over.)
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&yes, sizeof yes);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
@@ -315,6 +334,10 @@ void WebGate::AcceptLoop() {
         if (s == INVALID_SOCKET) {
             if (!running_) break;
             Sleep(20);
+            continue;
+        }
+        if (active_ >= kMaxConnections) {
+            closesocket(s);
             continue;
         }
         auto c = std::make_shared<Client>();
@@ -445,9 +468,10 @@ void WebGate::Serve(std::shared_ptr<Client> c) {
     // ---- HTTP request head
     std::string head;
     char buf[2048];
-    while (head.find("\r\n\r\n") == std::string::npos && head.size() < 16384) {
+    uint64_t headBy = NowUs() + 15000000;
+    while (head.find("\r\n\r\n") == std::string::npos) {
         int r = recv(s, buf, sizeof buf, 0);
-        if (r <= 0) return fail();
+        if (r <= 0 || head.size() >= 16384 || NowUs() > headBy) return fail();
         head.append(buf, (size_t)r);
     }
     size_t eol = head.find("\r\n");
@@ -466,10 +490,11 @@ void WebGate::Serve(std::shared_ptr<Client> c) {
     std::string path = p1 == std::string::npos ? "/" : reqLine.substr(p1 + 1, (p2 == std::string::npos ? reqLine.size() : p2) - p1 - 1);
     size_t q = path.find('?');
     if (q != std::string::npos) path.resize(q);
-    std::string tsUser = hd.count("tailscale-user-login") ? hd["tailscale-user-login"] : "";
+    // Who is calling, as `tailscale serve` says -- which always comes with the tailnet name the browser asked for.
+    std::string tsUser = TailnetName(hd["host"]) ? hd["tailscale-user-login"] : "";
 
     auto respond = [&](int code, const char* type, const void* body, size_t n, const char* extra = "") {
-        char h[512];
+        char h[1024];
         int hl = snprintf(h, sizeof h,
                           "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n"
                           "Connection: close\r\n%s\r\n",
@@ -508,10 +533,14 @@ void WebGate::Serve(std::shared_ptr<Client> c) {
         if (path == "/api/hello") {  // other RRC pages probe this to show which computers are reachable
             Info inf = h_.info ? h_.info() : Info{};
             Policy pol = h_.policy ? h_.policy() : Policy{};
+            // Readable for the pages of the tailnet's other computers only, not for any web site that is open.
+            std::string origin = hd["origin"], cors = "Vary: Origin\r\n";
+            if (origin.size() < 300 && Lower(origin).compare(0, 8, "https://") == 0 && TailnetName(origin))
+                cors += "Access-Control-Allow-Origin: " + origin + "\r\n";
             return respondStr(200, "application/json",
                               "{\"name\":\"" + JsonEsc(inf.name) + "\",\"id\":\"" + JsonEsc(inf.id) + "\",\"version\":\"" + JsonEsc(inf.version) +
                                   "\",\"owned\":" + (pol.owned ? "true" : "false") + ",\"web\":" + (pol.enabled ? "true" : "false") + "}",
-                              "Access-Control-Allow-Origin: *\r\n");
+                              cors.c_str());
         }
         if (path == "/api/peers") {  // the tailnet's computers (for the page's "switch computer" list); tailnet members only
             if (h_.oneWay) return respondStr(403, "application/json", "{\"error\":\"not allowed\"}");
@@ -525,6 +554,14 @@ void WebGate::Serve(std::shared_ptr<Client> c) {
     }
 
     // ---- WebSocket upgrade
+    // Browsers let every web site open a WebSocket anywhere (with the visitor's identity): take only our own page.
+    {
+        std::string origin = Lower(hd["origin"]), host = Lower(hd["host"]);
+        if (host.empty() || (origin != "https://" + host && origin != "http://" + host)) {
+            FWARN("web: refused a connection from another page (origin '%s')", origin.substr(0, 100).c_str());
+            return respondStr(403, "text/plain", "wrong origin");
+        }
+    }
     {
         Sha1 sh;
         std::string key = hd["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -554,7 +591,7 @@ void WebGate::Serve(std::shared_ptr<Client> c) {
         fail();
     };
     // [0x01][password] (older pages) or [0x03][u8 n][browser token, n bytes][password]
-    if (!ReadMessage(s, &op, &msg, &timedOut) || op != 2 || msg.empty() || (msg[0] != 0x01 && msg[0] != 0x03)) return fail();
+    if (!ReadMessage(s, &op, &msg, &timedOut, kMaxLogin) || op != 2 || msg.empty() || (msg[0] != 0x01 && msg[0] != 0x03)) return fail();
     std::string token, pw;
     if (msg[0] == 0x03) {
         size_t n = msg.size() > 1 ? msg[1] : 0;
@@ -684,8 +721,6 @@ void WebGate::Serve(std::shared_ptr<Client> c) {
         if (h_.leave) h_.leave(c->id);
         UpdateBitrate();
     }
-    if (c->opus) opus_decoder_destroy(c->opus);
-    c->opus = nullptr;
     fail();
 }
 

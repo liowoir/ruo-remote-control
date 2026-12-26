@@ -32,6 +32,8 @@ public class ShareActivity extends Activity {
             ArrayList<Uri> list = in.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if (list != null) uris.addAll(list);
         }
+        // Any app can start this screen: only files another app really shares (content://), never a path or our own data.
+        uris.removeIf(u -> !"content".equals(u.getScheme()) || u.getAuthority() == null || u.getAuthority().contains(getPackageName()));
         if (app.state != Native.ST_CONNECTED) {
             Toast.makeText(this, "請先在 RRC 連線到電腦，再分享檔案", Toast.LENGTH_LONG).show();
             startActivity(new Intent(this, MainActivity.class));
