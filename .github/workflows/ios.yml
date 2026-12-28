@@ -52,25 +52,21 @@ jobs:
           path: ios/RRC-iPad.ipa
           retention-days: 30
 
-  # Runs next to the build: the shared core on Apple's platform, and the app in the iPad simulator (starts, stays up,
+  # Next to the build: the shared core on Apple's platform, and the app in the iPad simulator (starts, stays up,
   # screenshots). No account and no computer is involved.
-  check:
+  core:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-
       - name: Core tests
-        run: |
-          clang -O2 -c third_party/monocypher/monocypher.c -o "$RUNNER_TEMP/monocypher.o"
-          clang++ -std=c++20 -O2 -Icore tests/core_test.cpp core/{platform,crypto,fec,stream,video,transport,connection,host,client,transfer,trust,sysstats}.cpp \
-            "$RUNNER_TEMP/monocypher.o" -o "$RUNNER_TEMP/core_test"
-          failed=0
-          for g in basic session account pairing limits; do
-            echo "== $g"; "$RUNNER_TEMP/core_test" $g > "$RUNNER_TEMP/$g.log" 2>&1 || { failed=1; echo FAILED; }
-            tail -15 "$RUNNER_TEMP/$g.log"
-          done
-          exit $failed
+        run: bash ios/tests/core-test.sh
+
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Build for the simulator
         working-directory: ios
