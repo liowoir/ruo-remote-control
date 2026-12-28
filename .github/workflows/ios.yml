@@ -55,7 +55,11 @@ jobs:
   # Next to the build: the shared core on Apple's platform, and the app in the iPad simulator (starts, stays up,
   # screenshots). No account and no computer is involved.
   core:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4

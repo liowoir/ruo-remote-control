@@ -26,6 +26,7 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
         accountButton.addTarget(self, action: #selector(onGoogle), for: .touchUpInside)
         let accountRow = UIStackView(arrangedSubviews: [accountLabel, accountButton])
         accountRow.spacing = 12
+        accountButton.setContentHuggingPriority(.required, for: .horizontal)
 
         for (f, hint) in [(target, "主機 ID（9 碼）或 IP 位址"), (password, "密碼或連接碼（同一個 Google 帳號的主機不需要）"), (server, "信令伺服器（外網連線用，可留空）")] {
             f.placeholder = hint
