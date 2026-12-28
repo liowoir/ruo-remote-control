@@ -7,8 +7,10 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
     private let accountLabel = UILabel(), accountButton = UIButton(type: .system)
     private let target = UITextField(), password = UITextField(), server = UITextField()
     private let remember = UISwitch(), status = UILabel(), connectButton = UIButton(type: .system)
+    private let approval = UILabel()
     private var discoverTimer: Timer?
     private var lan: [LanHost] = []
+    private var account: [AccountHost] = []
     private var paired: [SavedHost] = []
 
     override func viewDidLoad() {
@@ -25,7 +27,7 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
         let accountRow = UIStackView(arrangedSubviews: [accountLabel, accountButton])
         accountRow.spacing = 12
 
-        for (f, hint) in [(target, "主機 ID（9 碼）或 IP 位址"), (password, "密碼（已綁 Google 帳號的主機不需要）"), (server, "信令伺服器（外網連線用，可留空）")] {
+        for (f, hint) in [(target, "主機 ID（9 碼）或 IP 位址"), (password, "密碼或連接碼（同一個 Google 帳號的主機不需要）"), (server, "信令伺服器（外網連線用，可留空）")] {
             f.placeholder = hint
             f.borderStyle = .roundedRect
             f.autocorrectionType = .no
@@ -55,7 +57,13 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
         bottom.alignment = .center
         connectButton.setContentHuggingPriority(.required, for: .horizontal)
 
-        let form = UIStackView(arrangedSubviews: [accountRow, target, password, rememberRow, server, bottom])
+        // A new iPad waits for the owner's approval: stays visible whatever the status line says.
+        approval.font = .preferredFont(forTextStyle: .headline)
+        approval.textColor = .systemYellow
+        approval.numberOfLines = 0
+        approval.isHidden = true
+
+        let form = UIStackView(arrangedSubviews: [accountRow, approval, target, password, rememberRow, server, bottom])
         form.axis = .vertical
         form.spacing = 10
         form.translatesAutoresizingMaskIntoConstraints = false
@@ -85,7 +93,21 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
         connectButton.isEnabled = true
         refresh()
         RRCCore.discover()
-        discoverTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in RRCCore.discover() }
+        discoverTimer?.invalidate()
+        discoverTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            guard UIApplication.shared.applicationState == .active else { return }
+            RRCCore.discover()
+            self?.app.refreshAccount()
+        }
+        app.refreshAccount()
+        if app.resumePending {
+            connectButton.isEnabled = false
+            app.resumeSession()
+            status.text = "剛才離開了 App，正在重新連線…"
+        }
+        #if DEBUG
+        Preview.run(from: self)
+        #endif
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -113,11 +135,13 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
     @objc private func onGoogle() {
         if GoogleAuth.shared.signedIn != nil {
             let a = UIAlertController(title: "登出 Google？",
-                                      message: "登出後，已綁帳號的主機仍認得這台 iPad；要讓它失去權限，請從那個帳號的裝置清單移除。",
+                                      message: "登出後看不到帳號裡的電腦，但已經核准過的這台 iPad 仍然可以連線。",
                                       preferredStyle: .alert)
             a.addAction(UIAlertAction(title: "登出", style: .destructive) { _ in
                 GoogleAuth.shared.signOut()
+                self.app.signedOut()
                 self.showGoogle()
+                self.refresh()
             })
             a.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(a, animated: true)
@@ -132,7 +156,8 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
             self.showGoogle()
             if let acc {
                 self.status.text = err.map { "已登入，但登記這台 iPad 失敗：\($0)" }
-                    ?? "已登入 \(acc.email)，這台 iPad 已加入帳號的裝置清單（主機約 1 分鐘內認得）"
+                    ?? "已登入 \(acc.email)"
+                self.app.refreshAccount(force: true)
             } else {
                 self.status.text = err
             }
@@ -162,9 +187,16 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
 
     private func refresh() {
         lan = app.lanHosts
-        let lanKeys = Set(lan.map { $0.identity })
-        paired = app.saved.filter { !lanKeys.contains($0.identity) }
+        var seen = Set(lan.map { $0.identity })
+        let old = Date().timeIntervalSince1970 - 45 * 86400
+        account = app.accountHosts.filter { !seen.contains($0.identity) && ($0.updated == 0 || $0.updated > old) }.map { app.pick($0) }
+        seen.formUnion(account.map { $0.host.identity })
+        paired = app.saved.filter { !seen.contains($0.identity) }
         table.reloadData()
+        let code = SignedControl.shared.pendingCode
+        approval.isHidden = code.isEmpty
+        approval.text = "⏳ 等待核准，確認碼 \(code)\n已核准過的電腦會跳出 RRC 視窗；兩邊的確認碼一樣，就在電腦上按「核准」。"
+        if code.isEmpty && !app.accountError.isEmpty && app.accountHosts.isEmpty { status.text = app.accountError }
     }
 
     // MARK: AppListener
@@ -186,8 +218,14 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
         case RRCState.failed.rawValue:
             connectButton.isEnabled = true
             if reason == Fail.accountRejected {
-                status.text = GoogleAuth.shared.signedIn == nil ? "這台主機只接受同一個 Google 帳號的裝置：請先按上面的「Google 登入」"
-                    : "這台主機的擁有者不是目前登入的帳號，或剛登入還沒同步（約 1 分鐘）"
+                if GoogleAuth.shared.signedIn == nil {
+                    status.text = "這台主機只接受同一個 Google 帳號的裝置：請先按上面的「Google 登入」"
+                } else if !SignedControl.shared.pendingCode.isEmpty {
+                    status.text = "這台 iPad 還沒核准：請先在電腦上按「核准」，再連線一次"
+                } else {
+                    status.text = "這台主機的擁有者不是目前登入的帳號，或剛核准還沒同步（約 1 分鐘）"
+                }
+                app.refreshAccount(force: true)
             } else {
                 status.text = text
             }
@@ -203,13 +241,14 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
 
     // MARK: table
 
-    func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    func numberOfSections(in tableView: UITableView) -> Int { 3 }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "區網中的電腦" : "已配對的主機"
+        if section == 1 && account.isEmpty { return nil }
+        return ["區網中的電腦", "帳號裡的其他電腦", "已配對的主機"][section]
     }
 
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? lan.count : paired.count }
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { [lan.count, account.count, paired.count][section] }
 
     func tableView(_ tableView: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
         let c = tableView.dequeueReusableCell(withIdentifier: "h") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "h")
@@ -219,6 +258,11 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
             c.textLabel?.text = h.name.isEmpty ? h.id : h.name
             c.detailTextLabel?.text = h.addr + "　區網" + (isSaved ? "　已配對" : "")
             c.detailTextLabel?.textColor = .systemTeal
+        } else if ip.section == 1 {
+            let h = account[ip.row]
+            c.textLabel?.text = h.host.name.isEmpty ? h.host.hostId : h.host.name
+            c.detailTextLabel?.text = h.addr + "　" + h.tag
+            c.detailTextLabel?.textColor = h.reachable ? .systemTeal : .secondaryLabel
         } else {
             let h = paired[ip.row]
             c.textLabel?.text = h.name.isEmpty ? h.id : h.name
@@ -232,6 +276,8 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
         tableView.deselectRow(at: ip, animated: true)
         if ip.section == 0 {
             target.text = lan[ip.row].addr
+        } else if ip.section == 1 {
+            target.text = account[ip.row].addr
         } else {
             let h = paired[ip.row]
             target.text = h.id.isEmpty ? h.addr : h.id
@@ -240,7 +286,7 @@ final class HostListViewController: UIViewController, UITableViewDataSource, UIT
     }
 
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt ip: IndexPath) -> UISwipeActionsConfiguration? {
-        guard ip.section == 1 else { return nil }
+        guard ip.section == 2 else { return nil }
         let h = paired[ip.row]
         let forget = UIContextualAction(style: .destructive, title: "忘記") { _, _, done in
             self.app.forget(h)

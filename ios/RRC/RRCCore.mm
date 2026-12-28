@@ -5,14 +5,19 @@
 #import <VideoToolbox/VideoToolbox.h>
 
 #include "client.h"
+#include "crypto.h"
 #include "transfer.h"
+#include "trust.h"
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -20,7 +25,16 @@
 using namespace flux;
 
 static __weak id<RRCCoreDelegate> g_delegate;
-static ClientEndpoint* g_client;
+// The endpoint is replaced when the app comes back from the background; whoever uses it holds its own reference.
+static std::mutex g_clientMu;
+static std::shared_ptr<ClientEndpoint> g_client;
+static std::shared_ptr<ClientEndpoint> Client() {
+    std::lock_guard<std::mutex> lk(g_clientMu);
+    return g_client;
+}
+static std::string g_bundle;  // main queue: this iPad's certificate chain for the next connection (trust::MakeBundle)
+struct HostCursor { CGImageRef img; int hx, hy; };
+static std::map<uint32_t, HostCursor> g_cursors;  // main queue: shapes the host sent, by id
 static ClientCaps g_caps;
 static std::mutex g_xferMu;
 static std::shared_ptr<Transfer> g_xfer;
@@ -82,7 +96,7 @@ private:
         uint64_t now = NowUs();
         if (!force && now - lastKeyReqUs_ < 300000) return;
         lastKeyReqUs_ = now;
-        if (g_client) g_client->RequestKeyframe();
+        if (auto c = Client()) c->RequestKeyframe();
     }
 
     // Splits an Annex-B access unit (00 00 01 / 00 00 00 01 start codes) into NAL units.
@@ -221,7 +235,8 @@ CGImageRef CursorImage(int kind, int w, int h, int pitch, const uint8_t* bits) {
         px.resize((size_t)w * h);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
-                uint32_t v = ((const uint32_t*)(bits + (size_t)y * pitch))[x];
+                uint32_t v;
+                memcpy(&v, bits + (size_t)y * pitch + (size_t)x * 4, 4);
                 if (kind == 3) v = (v & 0xffffff) | (((v >> 24) && !(v & 0xffffff)) ? 0 : 0xff000000u);
                 px[(size_t)y * w + x] = v;
             }
@@ -234,6 +249,19 @@ CGImageRef CursorImage(int kind, int w, int h, int pitch, const uint8_t* bits) {
     CGColorSpaceRelease(cs);
     CGDataProviderRelease(prov);
     return img;
+}
+
+void ClearCursors() {
+    for (auto& [cid, c] : g_cursors) CGImageRelease(c.img);
+    g_cursors.clear();
+}
+
+trust::Store StoreOf(NSString* rootHex, NSString* cache) {
+    trust::Store st;
+    uint8_t r[32];
+    if (FromHex(Std(rootHex), r, 32)) st.SetRoot(r);
+    st.Load(Std(cache));  // verifies every signature
+    return st;
 }
 
 void OnControl(const uint8_t* m, size_t n) {
@@ -249,14 +277,26 @@ void OnControl(const uint8_t* m, size_t n) {
         break;
     }
     case proto::MSG_CURSOR_SHAPE: {
-        r.U32();  // id
+        uint32_t cid = r.U32();
         int kind = r.U8(), w = r.U16(), h = r.U16(), pitch = r.U16(), hx = r.U16(), hy = r.U16();
         if (!r.ok() || w <= 0 || h <= 0 || w > 256 || h > 512 || r.left() < (size_t)pitch * h) break;
+        if (pitch < (kind == 1 ? (w + 7) / 8 : w * 4) || (kind == 1 && h < 2)) break;  // rows past the end of the message
         CGImageRef img = CursorImage(kind, w, h, pitch, r.cur());
         if (!img) break;
         OnMain(^{
+            if (g_cursors.size() >= 256) ClearCursors();
+            auto old = g_cursors.find(cid);
+            if (old != g_cursors.end()) CGImageRelease(old->second.img);
+            g_cursors[cid] = HostCursor{img, hx, hy};
             [g_delegate rrcCursorImage:img hotX:hx hotY:hy];
-            CGImageRelease(img);
+        });
+        break;
+    }
+    case proto::MSG_CURSOR_USE: {
+        uint32_t cid = r.U32();
+        OnMain(^{
+            auto it = g_cursors.find(cid);
+            if (it != g_cursors.end()) [g_delegate rrcCursorImage:it->second.img hotX:it->second.hx hotY:it->second.hy];
         });
         break;
     }
@@ -265,7 +305,8 @@ void OnControl(const uint8_t* m, size_t n) {
 
 void MakeTransfer() {
     auto t = std::make_shared<Transfer>(
-        [](const Writer& w) { g_client->SendMessage(proto::STREAM_BULK, w); }, [] { return g_client->BulkQueued(); },
+        [](const Writer& w) { if (auto c = Client()) c->SendMessage(proto::STREAM_BULK, w); },
+        []() -> size_t { auto c = Client(); return c ? c->BulkQueued() : 0; },
         Transfer::Callbacks{[](const std::string& text) {
                                 NSString* s = NS(text);
                                 OnMain(^{ [g_delegate rrcClipText:s]; });
@@ -283,7 +324,7 @@ std::shared_ptr<Transfer> Xfer() {
 }
 
 void SendControl(const Writer& w) {
-    if (g_client) g_client->SendMessage(proto::STREAM_CONTROL, w);
+    if (auto c = Client()) c->SendMessage(proto::STREAM_CONTROL, w);
 }
 
 }  // namespace
@@ -314,10 +355,10 @@ void SendControl(const Writer& w) {
 
 + (BOOL)startWithSeed:(NSData*)seed deviceName:(NSString*)name server:(NSString*)server maxWidth:(NSInteger)w
             maxHeight:(NSInteger)h fps:(NSInteger)fps maxKbps:(NSInteger)kbps {
-    if (g_client) {
-        g_client->Stop();
-        delete g_client;
-        g_client = nullptr;
+    if (auto old = Client()) {
+        old->Stop();  // joins the network thread, so the last reference is never dropped there
+        std::lock_guard<std::mutex> lk(g_clientMu);
+        g_client.reset();
     }
     uint8_t s[32]{};
     memcpy(s, seed.bytes, std::min<size_t>(32, seed.length));
@@ -347,7 +388,10 @@ void SendControl(const Writer& w) {
         NSString* text = NS(FailReasonText(r));
         NSInteger state = (NSInteger)st, reason = (NSInteger)r;
         OnMain(^{
-            if (state == RRCStateConnected) [RRCAudio.shared reset];
+            if (state == RRCStateConnected) {
+                [RRCAudio.shared reset];
+                ClearCursors();
+            }
             if (state == RRCStateFailed || state == RRCStateClosed) [RRCAudio.shared setActive:NO];
             [g_delegate rrcState:state reason:reason text:text];
         });
@@ -381,8 +425,12 @@ void SendControl(const Writer& w) {
             OnMain(^{ [g_delegate rrcCursorX:x y:y visible:vis]; });
         }
     };
-    g_client = new ClientEndpoint();
-    return g_client->Start(id, Std(name), Std(server), caps, cb);
+    auto c = std::make_shared<ClientEndpoint>();
+    {
+        std::lock_guard<std::mutex> lk(g_clientMu);
+        g_client = c;
+    }
+    return c->Start(id, Std(name), Std(server), caps, cb);
 }
 
 + (void)setQualityWidth:(NSInteger)width height:(NSInteger)height fps:(NSInteger)fps
@@ -400,34 +448,37 @@ void SendControl(const Writer& w) {
     g_caps.flags = (uint8_t)(flags & (proto::QF_FIXED_BITRATE | proto::QF_NO_AUDIO));
     g_caps.deviceKind = proto::DEVICE_MOBILE;
     [RRCAudio.shared setEnabled:(g_caps.flags & proto::QF_NO_AUDIO) == 0];
-    if (g_client) g_client->SendQuality(g_caps);
+    if (auto c = Client()) c->SendQuality(g_caps);
 }
 
 + (void)setPlaybackActive:(BOOL)active { [RRCAudio.shared setActive:active]; }
 + (void)refresh { g_video->SetLayerRefresh(); }
 
 + (void)discover {
-    if (g_client) g_client->Discover();
+    if (auto c = Client()) c->Discover();
 }
 
 + (void)connectHostId:(NSString*)hostId direct:(NSString*)direct password:(NSString*)password remember:(BOOL)remember
-            pinnedKey:(NSData*)pinnedKey {
-    if (!g_client) return;
+            pinnedKey:(NSData*)pinnedKey hints:(NSArray<NSString*>*)hints {
+    auto c = Client();
+    if (!c) return;
     ConnectTarget t;
     t.hostId = Std(hostId);
     t.direct = Std(direct);
     t.password = Std(password);
+    t.trustBundle = g_bundle;
+    for (NSString* h in hints) t.hints.push_back(Std(h));
     t.rememberDevice = remember;
     if (pinnedKey.length == 32) {
         t.hasPinnedKey = true;
         memcpy(t.pinnedKey, pinnedKey.bytes, 32);
     }
-    g_client->Connect(t);
+    c->Connect(t);
 }
 
 + (void)disconnect {
     [RRCAudio.shared setActive:NO];
-    if (g_client) g_client->Disconnect();
+    if (auto c = Client()) c->Disconnect();
 }
 
 + (void)setDisplayLayer:(AVSampleBufferDisplayLayer*)layer { g_video->SetLayer(layer); }
@@ -470,6 +521,57 @@ void SendControl(const Writer& w) {
     SendControl(w);
 }
 
++ (void)ctrlAltDel {
+    Writer w;
+    w.U16(proto::MSG_CTRL_ALT_DEL);
+    SendControl(w);
+}
+
++ (NSString*)mergeTrustWithRoot:(NSString*)root cache:(NSString*)cache {
+    trust::Store st = StoreOf(root, cache);
+    st.Prune();
+    return NS(st.Save());
+}
+
++ (BOOL)trustedWithRoot:(NSString*)root cache:(NSString*)cache subject:(NSString*)subject role:(NSInteger)role {
+    return StoreOf(root, cache).ValidHex(Std(subject), (uint8_t)role);
+}
+
++ (NSString*)approvalCodeWithSubject:(NSString*)subject root:(NSString*)root {
+    uint8_t s[32]{}, h[32]{}, r[32]{};
+    if (!FromHex(Std(subject), s, 32) || !FromHex(Std(root), r, 32)) return @"";
+    return NS(trust::ApprovalCode(1, s, h, r));
+}
+
+// Hash("rrc-owner-v1" + Google sub): which account the packaged trust root belongs to.
++ (NSString*)ownerHashOfAccount:(NSString*)sub {
+    std::string m = "rrc-owner-v1" + Std(sub);
+    uint8_t h[32];
+    Hash(m.data(), m.size(), h, 32);
+    return NS(Hex(h, 32));
+}
+
++ (void)useBundleWithRoot:(NSString*)root cache:(NSString*)cache subject:(NSString*)subject {
+    uint8_t s[32];
+    g_bundle = FromHex(Std(subject), s, 32) ? trust::MakeBundle(StoreOf(root, cache), s) : std::string();
+}
+
++ (NSArray<NSString*>*)localAddresses {
+    NSMutableArray<NSString*>* out = [NSMutableArray array];
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return out;
+    for (ifaddrs* i = list; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_netmask || !(i->ifa_flags & IFF_UP) ||
+            (i->ifa_flags & IFF_LOOPBACK))
+            continue;
+        uint32_t ip = ntohl(((sockaddr_in*)i->ifa_addr)->sin_addr.s_addr);
+        uint32_t mask = ntohl(((sockaddr_in*)i->ifa_netmask)->sin_addr.s_addr);
+        [out addObject:[NSString stringWithFormat:@"%u/%u", ip, mask]];
+    }
+    freeifaddrs(list);
+    return out;
+}
+
 + (void)setDisplay:(NSInteger)index {
     Writer w;
     w.U16(proto::MSG_SET_DISPLAY).U8((uint8_t)index);
@@ -484,11 +586,12 @@ void SendControl(const Writer& w) {
 
 + (void)gamepad:(NSInteger)pad buttons:(NSInteger)buttons lt:(NSInteger)lt rt:(NSInteger)rt lx:(NSInteger)lx ly:(NSInteger)ly
              rx:(NSInteger)rx ry:(NSInteger)ry {
-    if (!g_client) return;
+    auto c = Client();
+    if (!c) return;
     Writer w;
     w.U8(proto::FAST_GAMEPAD).U8((uint8_t)pad).U32(++g_padSeq).U16((uint16_t)buttons).U8((uint8_t)lt).U8((uint8_t)rt)
         .I16((int16_t)lx).I16((int16_t)ly).I16((int16_t)rx).I16((int16_t)ry);
-    g_client->SendFast(w);
+    c->SendFast(w);
 }
 
 + (void)offerText:(NSString*)text {
@@ -496,8 +599,9 @@ void SendControl(const Writer& w) {
 }
 
 + (NSArray<NSNumber*>*)stats {
-    if (!g_client) return @[ @0, @0, @0, @0, @0 ];
-    auto s = g_client->GetStats();
+    auto c = Client();
+    if (!c) return @[ @0, @0, @0, @0, @0 ];
+    auto s = c->GetStats();
     return @[ @(s.fps), @(s.mbps), @(s.rttUs / 1000.0), @(s.lossPct), @(s.path.find("relay") != std::string::npos ? 1 : 0) ];
 }
 
@@ -508,7 +612,7 @@ void SendControl(const Writer& w) {
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     socklen_t alen = sizeof a;
-    if (s < 0 || bind(s, (sockaddr*)&a, sizeof a) != 0 || listen(s, 1) != 0 || getsockname(s, (sockaddr*)&a, &alen) != 0) {
+    if (s < 0 || bind(s, (sockaddr*)&a, sizeof a) != 0 || listen(s, 8) != 0 || getsockname(s, (sockaddr*)&a, &alen) != 0) {
         if (s >= 0) close(s);
         OnMain(^{ doneCopy(nil); });
         return;
@@ -518,14 +622,31 @@ void SendControl(const Writer& w) {
     int ms = (int)(timeout * 1000);
     std::thread([s, ms, doneCopy] {
         NSString* line = nil;
-        pollfd p{s, POLLIN, 0};
-        if (poll(&p, 1, ms) > 0) {
+        uint64_t deadline = NowUs() + (uint64_t)ms * 1000;
+        // Browsers may open spare connections or ask for an icon first: wait for the request that carries the answer.
+        while (!line && NowUs() < deadline) {
+            pollfd p{s, POLLIN, 0};
+            if (poll(&p, 1, 1000) <= 0) continue;
             int c = accept(s, nullptr, nullptr);
             if (c >= 0) {
+                timeval tv{2, 0};
+                int one = 1;
+                setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+                setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
                 std::string req;
                 char buf[8192];
-                ssize_t n = recv(c, buf, sizeof buf, 0);
-                if (n > 0) req.assign(buf, (size_t)n);
+                while (req.size() < 32768 && req.find('\n') == std::string::npos) {
+                    ssize_t n = recv(c, buf, sizeof buf, 0);
+                    if (n <= 0) break;
+                    req.append(buf, (size_t)n);
+                }
+                req = req.substr(0, req.find('\n'));
+                if (req.find("code=") == std::string::npos && req.find("error=") == std::string::npos) {
+                    const char* none = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    send(c, none, strlen(none), 0);
+                    close(c);
+                    continue;
+                }
                 const char* page =
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
                     "<html><head><meta charset=utf-8><meta name=viewport content='width=device-width'></head>"
@@ -533,7 +654,7 @@ void SendControl(const Writer& w) {
                     "<h2>RRC 已完成 Google 登入</h2><p>這個視窗會自動關閉。</p></body></html>";
                 send(c, page, strlen(page), 0);
                 close(c);
-                line = NS(req.substr(0, req.find('\n')));
+                line = NS(req);
             }
         }
         close(s);

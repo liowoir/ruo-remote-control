@@ -13,6 +13,11 @@ struct LanHost {
     var identity: String, name: String, id: String, addr: String
 }
 
+/// A computer of the signed-in account, with the address this iPad can use right now.
+struct AccountHost {
+    var host: GoogleAuth.RemoteHost, addr: String, tag: String, reachable: Bool
+}
+
 /// Whichever screen is in front. Everything arrives on the main queue.
 protocol AppListener: AnyObject {
     func appState(_ state: Int, reason: Int, text: String)
@@ -42,6 +47,12 @@ final class App: NSObject, RRCCoreDelegate {
     private(set) var saved: [SavedHost] = []
     var state = 0
     var videoW = 0, videoH = 0, display = 0, displayCount = 1
+    private(set) var accountHosts: [GoogleAuth.RemoteHost] = []
+    private(set) var accountError = ""
+    private var accountBusy = false, accountAt: TimeInterval = -1000
+    private var socketStale = false            // iOS may close the socket of a suspended app
+    private var lastConnect: (() -> Void)?     // to pick a session up again after a trip to another app
+    private(set) var resumePending = false
     private var nativeServer: String?
     private var targetName = "", targetId = "", targetAddr = ""
     private let defaults = UserDefaults.standard
@@ -58,6 +69,22 @@ final class App: NSObject, RRCCoreDelegate {
         super.init()
         if let d = defaults.data(forKey: "hosts"), let h = try? JSONDecoder().decode([SavedHost].self, from: d) { saved = h }
         RRCCore.setDelegate(self)
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.socketStale = true
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.busy else { return }
+            self.restartIfStale()
+        }
+    }
+
+    /// Connecting or connected.
+    private var busy: Bool { state >= RRCState.contacting.rawValue && state <= RRCState.connected.rawValue }
+
+    private func restartIfStale() {
+        guard socketStale, let server = nativeServer else { return }
+        nativeServer = nil
+        ensureStarted(server: server)
     }
 
     var deviceName: String {
@@ -90,12 +117,79 @@ final class App: NSObject, RRCCoreDelegate {
             return
         }
         nativeServer = server
+        socketStale = false
         quality.apply()
     }
 
+    // MARK: the account's computers (same Wi-Fi or Tailscale)
+
+    /// Re-reads certificates and the account's computer list in the background (at most every 20 s unless forced).
+    func refreshAccount(force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard GoogleAuth.shared.signedIn != nil, !accountBusy, force || now - accountAt >= 20 else { return }
+        accountBusy = true
+        let subject = Hex.of(publicKey), name = deviceName
+        Task {
+            let trustError = await SignedControl.shared.refresh(subject: subject, deviceName: name)
+            let r = await GoogleAuth.shared.listHosts()
+            await MainActor.run {
+                self.accountBusy = false
+                self.accountAt = ProcessInfo.processInfo.systemUptime
+                self.accountError = r.error ?? trustError ?? ""
+                if r.error == nil { self.accountHosts = r.hosts }
+                self.listener?.appHostsChanged()
+            }
+        }
+    }
+
+    func signedOut() {
+        accountHosts = []
+        accountError = ""
+        accountAt = -1000
+    }
+
+    private static func ip4(_ s: String) -> UInt32? {
+        let p = (s.split(separator: ":").first ?? "").split(separator: ".").compactMap { UInt8($0) }
+        return p.count == 4 ? p.reduce(0) { $0 << 8 | UInt32($1) } : nil
+    }
+
+    /// Which of a computer's addresses this iPad can reach: the same network first, else Tailscale (if it is on).
+    func pick(_ h: GoogleAuth.RemoteHost) -> AccountHost {
+        func tailscale(_ ip: UInt32) -> Bool { ip & 0xFFC0_0000 == 0x6440_0000 }
+        let nets = RRCCore.localAddresses().compactMap { s -> (ip: UInt32, mask: UInt32)? in
+            let p = s.split(separator: "/").compactMap { UInt32($0) }
+            return p.count == 2 ? (ip: p[0], mask: p[1]) : nil
+        }
+        var lan: String?, ts: String?
+        for a in h.addrs {
+            guard let ip = Self.ip4(a) else { continue }
+            if tailscale(ip) {
+                ts = ts ?? a
+            } else if lan == nil && nets.contains(where: { $0.mask != 0 && !tailscale($0.ip) && $0.ip & $0.mask == ip & $0.mask }) {
+                lan = a
+            }
+        }
+        if let lan { return AccountHost(host: h, addr: lan, tag: "區網", reachable: true) }
+        if let ts {
+            let on = nets.contains { tailscale($0.ip) }
+            return AccountHost(host: h, addr: ts, tag: on ? "Tailscale" : "要先開啟 Tailscale", reachable: on)
+        }
+        return AccountHost(host: h, addr: h.addrs.first ?? "", tag: "不在同一個網路", reachable: false)
+    }
+
+    /// The session ended because the app was away: connect to the same computer once more.
+    func resumeSession() {
+        resumePending = false
+        lastConnect?()
+    }
+
     func connect(target: String, password: String, remember: Bool, server: String) {
+        resumePending = false
+        restartIfStale()
         ensureStarted(server: server)
         guard nativeServer == server else { return }
+        // (a paired or approved iPad needs no password the second time)
+        lastConnect = { [weak self] in self?.connect(target: target, password: "", remember: remember, server: server) }
         quality.apply()
         let isId = target.range(of: "^\\d{6,12}$", options: .regularExpression) != nil
         var direct = isId ? "" : target
@@ -109,9 +203,18 @@ final class App: NSObject, RRCCoreDelegate {
             pin = Hex.parse(h.identity)
             targetName = h.name
         }
+        var hints = saved.filter { isId && $0.id == target && !$0.addr.isEmpty }.map { $0.addr }
+        // A computer of the signed-in account publishes its current identity: that is the trusted one, so a stale pin
+        // from an earlier pairing (reinstalled host) never blocks the connection.
+        if let a = accountHosts.first(where: { isId ? $0.hostId == target : $0.addrs.contains(direct) }), let key = Hex.parse(a.identity), key.count == 32 {
+            pin = key
+            if !a.name.isEmpty { targetName = a.name }
+            if isId { hints += a.addrs }
+        }
         targetId = isId ? target : ""
         targetAddr = direct
-        RRCCore.connectHostId(isId ? target : "", direct: direct, password: password, remember: remember, pinnedKey: pin)
+        SignedControl.shared.prepareBundle(subject: Hex.of(publicKey))
+        RRCCore.connect(hostId: isId ? target : "", direct: direct, password: password, remember: remember, pinnedKey: pin, hints: hints)
     }
 
     func forget(_ h: SavedHost) {
@@ -127,6 +230,7 @@ final class App: NSObject, RRCCoreDelegate {
     // MARK: RRCCoreDelegate (main queue)
 
     func rrcState(_ state: Int, reason: Int, text: String) {
+        if state == RRCState.failed.rawValue && self.state == RRCState.connected.rawValue && socketStale { resumePending = true }
         self.state = state
         listener?.appState(state, reason: reason, text: text)
     }

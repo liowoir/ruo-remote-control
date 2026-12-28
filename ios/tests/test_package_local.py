@@ -19,7 +19,9 @@ class PackageTests(unittest.TestCase):
             assert root.is_relative_to(Path(__file__).resolve().parent)
             source, output, config = root / 'source.ipa', root / 'ready.ipa', root / 'config.h'
             config.write_text('#define RRC_GOOGLE_CLIENT_ID "test-client"\n'
-                              '#define RRC_GOOGLE_CLIENT_SECRET "test-secret"\n')
+                              '#define RRC_GOOGLE_CLIENT_SECRET "test-secret"\n'
+                              '#define RRC_TRUST_ROOT  "' + 'ab' * 32 + '"\n'
+                              '#define RRC_TRUST_OWNER "' + 'cd' * 32 + '"\n')
             executable = zipfile.ZipInfo('Payload/RRC.app/RRC')
             executable.external_attr = 0o100755 << 16
             with zipfile.ZipFile(source, 'w') as archive:
@@ -30,10 +32,13 @@ class PackageTests(unittest.TestCase):
                 module.package(source, output, config)
             self.assertNotIn('test-secret', captured.getvalue())
             self.assertNotIn('test-client', captured.getvalue())
+            self.assertNotIn('abab', captured.getvalue())
             with zipfile.ZipFile(output) as archive:
                 plist = plistlib.loads(archive.read('Payload/RRC.app/Info.plist'))
                 self.assertEqual(plist['RRCGoogleClientID'], 'test-client')
                 self.assertEqual(plist['RRCGoogleClientSecret'], 'test-secret')
+                self.assertEqual(plist['RRCTrustRoot'], 'ab' * 32)
+                self.assertEqual(plist['RRCTrustOwner'], 'cd' * 32)
                 self.assertEqual(plist['CFBundleIdentifier'], 'com.ruoruo.rrc')
                 self.assertEqual(archive.read(executable.filename), b'unchanged-executable')
                 self.assertEqual(archive.getinfo(executable.filename).external_attr, executable.external_attr)

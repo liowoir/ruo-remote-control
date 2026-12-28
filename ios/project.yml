@@ -35,6 +35,7 @@ targets:
           - host.cpp
           - client.cpp
           - transfer.cpp
+          - trust.cpp
           - "*.h"
       - path: ../third_party/monocypher/monocypher.c
     dependencies:  # the Objective-C++ bridge doesn't auto-link its frameworks
@@ -53,8 +54,8 @@ targets:
           - $(SRCROOT)/../core
           - $(SRCROOT)/../third_party/opus/include
         OTHER_LDFLAGS: "$(inherited) $(SRCROOT)/build/opus-install/lib/libopus.a"
-        MARKETING_VERSION: "0.9.21"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "0.9.56"
+        CURRENT_PROJECT_VERSION: "5"
         GCC_WARN_INHIBIT_ALL_WARNINGS: NO
     info:
       path: RRC/Info.plist

@@ -37,7 +37,8 @@ static const NSInteger RRCFailPasswordRequired = 4, RRCFailWrongPassword = 5, RR
 + (void)refresh;
 + (void)discover;
 + (void)connectHostId:(NSString *)hostId direct:(NSString *)direct password:(NSString *)password
-             remember:(BOOL)remember pinnedKey:(nullable NSData *)pinnedKey;
+             remember:(BOOL)remember pinnedKey:(nullable NSData *)pinnedKey hints:(NSArray<NSString *> *)hints
+    NS_SWIFT_NAME(connect(hostId:direct:password:remember:pinnedKey:hints:));  // hints: more addresses to try for an ID
 + (void)disconnect;
 + (void)setDisplayLayer:(nullable AVSampleBufferDisplayLayer *)layer;
 
@@ -48,6 +49,17 @@ static const NSInteger RRCFailPasswordRequired = 4, RRCFailWrongPassword = 5, RR
 + (void)mouseButton:(NSInteger)button down:(BOOL)down;  // 1 left 2 right 3 middle
 + (void)wheelVertical:(NSInteger)vertical horizontal:(NSInteger)horizontal;  // 120 = one notch
 + (void)setDisplay:(NSInteger)index;
++ (void)ctrlAltDel;
+
+// Signed control (core/trust.h). root / subject: hex keys; cache: "c <certificate>" / "v <revocation>" lines.
++ (NSString *)mergeTrustWithRoot:(NSString *)root cache:(NSString *)cache NS_SWIFT_NAME(mergeTrust(root:cache:));
++ (BOOL)trustedWithRoot:(NSString *)root cache:(NSString *)cache subject:(NSString *)subject role:(NSInteger)role
+    NS_SWIFT_NAME(isTrusted(root:cache:subject:role:));
++ (NSString *)approvalCodeWithSubject:(NSString *)subject root:(NSString *)root NS_SWIFT_NAME(approvalCode(subject:root:));
++ (NSString *)ownerHashOfAccount:(NSString *)sub NS_SWIFT_NAME(ownerHash(_:));
++ (void)useBundleWithRoot:(NSString *)root cache:(NSString *)cache subject:(NSString *)subject
+    NS_SWIFT_NAME(useBundle(root:cache:subject:));  // main queue; used by the next connection
++ (NSArray<NSString *> *)localAddresses;  // this device's IPv4 networks, "ip/mask" as decimal host-order numbers
 + (void)gamepadAttach:(NSInteger)pad attached:(BOOL)attached;
 + (void)gamepad:(NSInteger)pad buttons:(NSInteger)buttons lt:(NSInteger)lt rt:(NSInteger)rt
              lx:(NSInteger)lx ly:(NSInteger)ly rx:(NSInteger)rx ry:(NSInteger)ry;

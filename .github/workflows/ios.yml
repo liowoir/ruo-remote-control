@@ -51,3 +51,55 @@ jobs:
           name: RRC-iPad
           path: ios/RRC-iPad.ipa
           retention-days: 30
+
+  # Runs next to the build: the shared core on Apple's platform, and the app in the iPad simulator (starts, stays up,
+  # screenshots). No account and no computer is involved.
+  check:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Core tests
+        run: |
+          clang -O2 -c third_party/monocypher/monocypher.c -o "$RUNNER_TEMP/monocypher.o"
+          clang++ -std=c++20 -O2 -Icore tests/core_test.cpp core/{platform,crypto,fec,stream,video,transport,connection,host,client,transfer,trust,sysstats}.cpp \
+            "$RUNNER_TEMP/monocypher.o" -o "$RUNNER_TEMP/core_test"
+          failed=0
+          for g in basic session account pairing limits; do
+            echo "== $g"; "$RUNNER_TEMP/core_test" $g > "$RUNNER_TEMP/$g.log" 2>&1 || { failed=1; echo FAILED; }
+            tail -15 "$RUNNER_TEMP/$g.log"
+          done
+          exit $failed
+
+      - name: Build for the simulator
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          bash build-opus.sh iphonesimulator
+          xcodebuild -project RRC.xcodeproj -scheme RRC -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO -quiet build
+
+      - name: Start it on an iPad
+        working-directory: ios
+        run: |
+          id=$(xcrun simctl list devices available | grep -m1 'iPad Pro 11' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" build/Build/Products/Debug-iphonesimulator/RRC.app
+          mkdir -p shots
+          for mode in list stream; do
+            pid=$(SIMCTL_CHILD_RRC_PREVIEW=$mode xcrun simctl launch --terminate-running-process "$id" com.ruoruo.rrc | awk '{print $2}')
+            sleep 12
+            xcrun simctl io "$id" screenshot "shots/$mode.png"
+            kill -0 "$pid" || { echo "the app is gone after opening: $mode"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-shots
+          path: ios/shots
+          if-no-files-found: ignore
+          retention-days: 7

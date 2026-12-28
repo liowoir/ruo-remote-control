@@ -1,9 +1,10 @@
 #!/bin/bash
 # Builds only the already vendored Opus source, never downloads a dependency.
+# usage: build-opus.sh [iphoneos | iphonesimulator]
 set -euo pipefail
 cd "$(dirname "$0")"
 cmake -S ../third_party/opus -B build/opus -G Xcode \
-  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+  -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="${1:-iphoneos}" \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
   -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
   -DCMAKE_INSTALL_PREFIX="$PWD/build/opus-install" -DCMAKE_INSTALL_LIBDIR=lib \

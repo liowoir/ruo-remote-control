@@ -12,13 +12,16 @@ def package(source_ipa, output_ipa, config):
     text = config.read_text(encoding='utf-8-sig')
     values = {}
     for macro, key in [('RRC_GOOGLE_CLIENT_ID', 'RRCGoogleClientID'),
-                       ('RRC_GOOGLE_CLIENT_SECRET', 'RRCGoogleClientSecret')]:
+                       ('RRC_GOOGLE_CLIENT_SECRET', 'RRCGoogleClientSecret'),
+                       ('RRC_TRUST_ROOT', 'RRCTrustRoot'), ('RRC_TRUST_OWNER', 'RRCTrustOwner')]:
         match = re.search(r'^\s*#define\s+' + macro + r'\s+("(?:[^"\\]|\\.)*")', text, re.M)
         if not match:
             raise ValueError('Existing app OAuth setting is missing: ' + macro)
         values[key] = json.loads(match.group(1))
         if not values[key]:
             raise ValueError('Existing app OAuth setting is empty: ' + macro)
+        if macro.startswith('RRC_TRUST') and not re.fullmatch(r'[0-9a-f]{64}', values[key]):
+            raise ValueError('Not a 64-digit key: ' + macro)
     if source_ipa.resolve() == output_ipa.resolve():
         raise ValueError('Source and output paths must be different')
     temporary = output_ipa.with_suffix('.ipa.partial')
@@ -44,7 +47,7 @@ def package(source_ipa, output_ipa, config):
     digest = hashlib.sha256(output_ipa.read_bytes()).hexdigest()
     print('Created locally configured IPA: ' + str(output_ipa))
     print('SHA256: ' + digest)
-    print('Google app configuration: present (values hidden)')
+    print('Google app and account root configuration: present (values hidden)')
 
 
 if __name__ == '__main__':

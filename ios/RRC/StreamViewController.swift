@@ -23,6 +23,7 @@ final class StreamViewController: UIViewController, AppListener, UIGestureRecogn
     private let cursorView = UIImageView()
     private let statsLabel = UILabel(), toastLabel = UILabel()
     private let menuButton = UIButton(type: .system)
+    private var picker: PawPicker?
     private let keyboard = KeyboardProxy()
     private var statTimer: Timer?, padTimer: Timer?
     private var showStats = false
@@ -80,6 +81,9 @@ final class StreamViewController: UIViewController, AppListener, UIGestureRecogn
         menuButton.accessibilityLabel = "串流選單，可拖曳移動"
         let pawDrag = UIPanGestureRecognizer(target: self, action: #selector(dragPaw(_:)))
         menuButton.addGestureRecognizer(pawDrag)
+        let pawHold = UILongPressGestureRecognizer(target: self, action: #selector(holdPaw(_:)))
+        pawHold.minimumPressDuration = 0.35
+        menuButton.addGestureRecognizer(pawHold)
         menuButton.tintColor = UIColor.white.withAlphaComponent(0.6)
         menuButton.addTarget(self, action: #selector(showMenu), for: .touchUpInside)
         menuButton.frame = CGRect(x: 0, y: 0, width: 48, height: 48)
@@ -128,6 +132,45 @@ final class StreamViewController: UIViewController, AppListener, UIGestureRecogn
             UserDefaults.standard.set(Double(pawPosition.x), forKey: "paw_x")
             UserDefaults.standard.set(Double(pawPosition.y), forKey: "paw_y")
         }
+    }
+
+    @objc private func holdPaw(_ gesture: UILongPressGestureRecognizer) {
+        let p = gesture.location(in: view)
+        switch gesture.state {
+        case .began: openPicker()
+        case .changed: picker?.hover(p)
+        default:
+            let choice = picker?.finish(gesture.state == .ended ? p : nil)
+            picker = nil
+            switch choice {
+            case .close?: endSession()
+            case .screen(let index)?: switchDisplay(index)
+            case .key(let key)?: sendQuick(key)
+            case nil: break
+            }
+        }
+    }
+
+    func openPicker() {
+        _ = picker?.finish(nil)
+        picker = PawPicker(in: view, paw: menuButton.frame, screens: app.displayCount, current: app.display)
+    }
+
+    private func endSession() {
+        RRCCore.disconnect()
+        dismiss(animated: true)
+    }
+
+    private func switchDisplay(_ index: Int) {
+        guard index != app.display else { return }
+        releaseInputs()
+        RRCCore.setDisplay(index)
+    }
+
+    private func sendQuick(_ key: QuickKey) {
+        guard sessionActive else { return }
+        key.send()
+        toast("已送出 \(key.title)")
     }
 
     private func releaseInputs() {
@@ -184,8 +227,8 @@ final class StreamViewController: UIViewController, AppListener, UIGestureRecogn
         UIApplication.shared.isIdleTimerDisabled = true
         RRCCore.setDisplayLayer(video.displayLayer)
         resumeSession()
-        toast(app.touchpad ? "拖動游標：滑動移動，點一下左鍵，連點後按住可拖曳。貓掌可開啟設定。"
-                           : "觸控：點哪裡按哪裡，拖動為左鍵拖曳，長按右鍵。雙指縮放，三指滑動捲動。")
+        toast(app.touchpad ? "拖動游標：滑動移動，點一下左鍵，連點後按住可拖曳。貓掌點一下開選單，按住可切螢幕、送快速鍵。"
+                           : "觸控：點哪裡按哪裡，拖動為左鍵拖曳，長按右鍵。貓掌點一下開選單，按住可切螢幕、送快速鍵。")
         if app.state != RRCState.connected.rawValue { dismiss(animated: true) }
     }
 
@@ -217,6 +260,7 @@ final class StreamViewController: UIViewController, AppListener, UIGestureRecogn
         }
         add("手勢設定") { [weak self] in self?.showSettings(GestureSettingsViewController()) }
         add("顯示鍵盤") { [weak self] in self?.keyboard.becomeFirstResponder() }
+        add("快速鍵…") { [weak self] in self?.showQuickKeys() }
         add(app.touchpad ? "切換成：觸控模式" : "切換成：拖動游標") { [weak self] in
             guard let self else { return }
             self.app.touchpad.toggle()
@@ -239,9 +283,7 @@ final class StreamViewController: UIViewController, AppListener, UIGestureRecogn
             guard let self else { return }
             self.showStats.toggle(); self.statsLabel.isHidden = !self.showStats
         }
-        sheet.addAction(UIAlertAction(title: "中斷連線", style: .destructive) { [weak self] _ in
-            RRCCore.disconnect(); self?.dismiss(animated: true)
-        })
+        sheet.addAction(UIAlertAction(title: "中斷連線", style: .destructive) { [weak self] _ in self?.endSession() })
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         presentSheet(sheet)
     }
@@ -252,13 +294,20 @@ final class StreamViewController: UIViewController, AppListener, UIGestureRecogn
         present(sheet, animated: true)
     }
 
+    private func showQuickKeys() {
+        let sheet = UIAlertController(title: "送出快速鍵", message: nil, preferredStyle: .actionSheet)
+        for key in QuickKey.allCases {
+            sheet.addAction(UIAlertAction(title: key.title, style: .default) { [weak self] _ in self?.sendQuick(key) })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        presentSheet(sheet)
+    }
+
     private func showDisplays() {
         let sheet = UIAlertController(title: "切換主機螢幕", message: nil, preferredStyle: .actionSheet)
         for index in 0..<app.displayCount {
             sheet.addAction(UIAlertAction(title: "螢幕 \(index + 1)" + (index == app.display ? "（目前）" : ""), style: .default) { [weak self] _ in
-                guard let self, index != self.app.display else { return }
-                self.releaseInputs()
-                RRCCore.setDisplay(index)
+                self?.switchDisplay(index)
             })
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))

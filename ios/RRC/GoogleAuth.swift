@@ -98,34 +98,103 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
         }
     }
 
+    // MARK: the account's Drive app-data folder
+
+    struct Note { let id: String, name: String, text: String }
+
+    /// A computer of this account, as it published itself ("host-<id>" file).
+    struct RemoteHost {
+        var hostId = "", name = "", identity = "", addrs: [String] = []
+        var updated: TimeInterval = 0
+    }
+
     /// Adds this device's key to the account's device list (no-op if present). Returns an error text, or nil.
     func registerDevice(pkHex: String, name: String) async -> String? {
         do {
-            guard let refresh = Keychain.get("google_refresh").flatMap({ String(data: $0, encoding: .utf8) }) else { return "尚未登入 Google" }
-            let t = try await post("https://oauth2.googleapis.com/token", form: [
-                "grant_type": "refresh_token", "refresh_token": refresh, "client_id": GoogleConfig.clientId,
-                "client_secret": GoogleConfig.clientSecret,
-            ])
-            guard let access = t["access_token"] as? String else { return "Google 未回傳存取權杖" }
-            var c = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
-            c.queryItems = [URLQueryItem(name: "spaces", value: "appDataFolder"), URLQueryItem(name: "fields", value: "files(id,name)"),
-                            URLQueryItem(name: "q", value: "name = 'dev-\(pkHex)'")]
-            let list = try await request(c.url!, method: "GET", body: nil, type: nil, access: access)
-            if let files = list["files"] as? [Any], !files.isEmpty { return nil }
-            let meta: [String: Any] = ["name": "dev-\(pkHex)", "parents": ["appDataFolder"], "description": name]
-            _ = try await request(URL(string: "https://www.googleapis.com/drive/v3/files")!, method: "POST",
-                                  body: try JSONSerialization.data(withJSONObject: meta), type: "application/json; charset=UTF-8", access: access)
+            if try await files("name = 'dev-\(pkHex)'").isEmpty { try await create("dev-\(pkHex)", name) }
             return nil
-        } catch let e as HTTPError {
-            if e.code == 401 { return "Google 登入已失效，請重新登入" }
-            if e.code == 403, e.body.contains("accessNotConfigured") || e.body.contains("SERVICE_DISABLED") {
-                return "Google Cloud 專案還沒啟用 Google Drive API"
+        } catch { return driveError(error) }
+    }
+
+    /// Files whose name starts with `prefix`. Any device of the account may have written them: verify before believing.
+    func listNotes(prefix: String) async -> (notes: [Note], error: String?) {
+        do {
+            return (try await files("name contains '\(prefix)'").filter { $0.name.hasPrefix(prefix) }, nil)
+        } catch { return ([], driveError(error)) }
+    }
+
+    /// Creates or replaces a note. Returns an error text, or nil.
+    func putNote(name: String, text: String) async -> String? {
+        do {
+            if let old = try await files("name = '\(name)'").first {
+                let url = URL(string: "https://www.googleapis.com/drive/v3/files/")!.appendingPathComponent(old.id)
+                _ = try await request(url, method: "PATCH", body: try JSONSerialization.data(withJSONObject: ["description": text]),
+                                      type: "application/json; charset=UTF-8", access: try await accessToken())
+            } else {
+                try await create(name, text)
             }
-            if e.code == 403 { return "Google 拒絕存取 Drive（登入時沒有同意「應用程式資料」權限？請重新登入）" }
-            return "Google Drive 回應錯誤 \(e.code)"
-        } catch {
-            return "連不上 Google（\(error.localizedDescription)）"
+            return nil
+        } catch { return driveError(error) }
+    }
+
+    /// The account's computers.
+    func listHosts() async -> (hosts: [RemoteHost], error: String?) {
+        let r = await listNotes(prefix: "host-")
+        let hosts = r.notes.compactMap { n -> RemoteHost? in
+            guard let d = (try? JSONSerialization.jsonObject(with: Data(n.text.utf8))) as? [String: Any] else { return nil }
+            var h = RemoteHost()
+            h.hostId = String(n.name.dropFirst(5))
+            h.name = d["n"] as? String ?? ""
+            h.identity = d["i"] as? String ?? ""
+            h.updated = (d["t"] as? NSNumber)?.doubleValue ?? 0
+            h.addrs = d["a"] as? [String] ?? []
+            return h
         }
+        return (hosts, r.error)
+    }
+
+    private func files(_ query: String) async throws -> [Note] {
+        var out: [Note] = [], page = ""
+        repeat {
+            var c = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
+            c.queryItems = [URLQueryItem(name: "spaces", value: "appDataFolder"), URLQueryItem(name: "pageSize", value: "500"),
+                            URLQueryItem(name: "fields", value: "nextPageToken,files(id,name,description)"), URLQueryItem(name: "q", value: query)]
+            if !page.isEmpty { c.queryItems?.append(URLQueryItem(name: "pageToken", value: page)) }
+            c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            let list = try await request(c.url!, method: "GET", body: nil, type: nil, access: try await accessToken())
+            for f in list["files"] as? [[String: Any]] ?? [] {
+                out.append(Note(id: f["id"] as? String ?? "", name: f["name"] as? String ?? "", text: f["description"] as? String ?? ""))
+            }
+            page = list["nextPageToken"] as? String ?? ""
+        } while !page.isEmpty
+        return out
+    }
+
+    private func create(_ name: String, _ text: String) async throws {
+        let meta: [String: Any] = ["name": name, "parents": ["appDataFolder"], "description": text]
+        _ = try await request(URL(string: "https://www.googleapis.com/drive/v3/files")!, method: "POST",
+                              body: try JSONSerialization.data(withJSONObject: meta), type: "application/json; charset=UTF-8",
+                              access: try await accessToken())
+    }
+
+    private func accessToken() async throws -> String {
+        guard let refresh = Keychain.get("google_refresh").flatMap({ String(data: $0, encoding: .utf8) }) else { throw HTTPError(code: 401, body: "") }
+        let t = try await post("https://oauth2.googleapis.com/token", form: [
+            "grant_type": "refresh_token", "refresh_token": refresh, "client_id": GoogleConfig.clientId,
+            "client_secret": GoogleConfig.clientSecret,
+        ])
+        guard let access = t["access_token"] as? String, !access.isEmpty else { throw HTTPError(code: 401, body: "") }
+        return access
+    }
+
+    private func driveError(_ error: Error) -> String {
+        guard let e = error as? HTTPError else { return "連不上 Google（\(error.localizedDescription)）" }
+        if e.code == 401 || e.body.contains("invalid_grant") { return "Google 登入已失效，請重新登入" }
+        if e.code == 403, e.body.contains("accessNotConfigured") || e.body.contains("SERVICE_DISABLED") {
+            return "Google Cloud 專案還沒啟用 Google Drive API"
+        }
+        if e.code == 403 { return "Google 拒絕存取 Drive（登入時沒有同意「應用程式資料」權限？請重新登入）" }
+        return "Google Drive 回應錯誤 \(e.code)"
     }
 
     // MARK: plumbing
