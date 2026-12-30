@@ -5,6 +5,7 @@
 #endif
 #include <windows.h>
 #include <audioclient.h>
+#include <endpointvolume.h>
 #include <mmdeviceapi.h>
 #include <wrl/client.h>
 #include <string>
@@ -34,6 +35,24 @@ private:
     bool isFloat_ = true;
     double resamplePos_ = 0;
     float last_[2] = {0, 0};
+};
+
+// Silences this PC's speakers while a viewer wants the sound only on its side: mutes the default output device (loopback
+// capture taps the sound before the mute, so the viewer still hears it). Never leaves the PC silent: undone when the
+// viewer goes, the default device changes or the host ends; a note on disk undoes it at the next start after a crash.
+class SpeakerMute {
+public:
+    explicit SpeakerMute(std::wstring noteFile) : note_(std::move(noteFile)) {}
+    ~SpeakerMute() { Set(false); }
+    void Recover();       // at start: undo what a killed host left behind
+    void Set(bool want);  // call on a COM (MTA) thread, as often as you like
+    bool Active() const { return active_; }
+
+private:
+    static Microsoft::WRL::ComPtr<IAudioEndpointVolume> Volume(const std::wstring& id, std::wstring* defaultId);
+    std::wstring note_, device_;
+    bool active_ = false, mine_ = false;  // mine_: it was not muted before
+    ULONGLONG lastTryMs_ = 0;
 };
 
 }  // namespace flux

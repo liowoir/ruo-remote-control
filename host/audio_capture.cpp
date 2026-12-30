@@ -123,4 +123,69 @@ void AudioCapture::Convert(const BYTE* data, UINT32 frames, bool silent, std::ve
     }
 }
 
+ComPtr<IAudioEndpointVolume> SpeakerMute::Volume(const std::wstring& id, std::wstring* defaultId) {
+    ComPtr<IMMDeviceEnumerator> e;
+    ComPtr<IMMDevice> d;
+    ComPtr<IAudioEndpointVolume> v;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&e)))) return v;
+    if (FAILED(id.empty() ? e->GetDefaultAudioEndpoint(eRender, eConsole, &d) : e->GetDevice(id.c_str(), &d))) return v;
+    LPWSTR s = nullptr;
+    if (defaultId && SUCCEEDED(d->GetId(&s))) {
+        *defaultId = s;
+        CoTaskMemFree(s);
+    }
+    d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &v);
+    return v;
+}
+
+void SpeakerMute::Recover() {
+    FILE* f = _wfopen(note_.c_str(), L"rb");
+    if (!f) return;
+    wchar_t id[512]{};
+    fread(id, sizeof(wchar_t), 511, f);
+    fclose(f);
+    if (id[0]) {
+        auto v = Volume(id, nullptr);
+        if (!v) return;  // the device is not there right now (switched-off headset): keep the note, try at the next start
+        v->SetMute(FALSE, nullptr);
+        FLOG("audio: speakers back on (the last run ended while they were muted for a viewer)");
+    }
+    _wremove(note_.c_str());
+}
+
+void SpeakerMute::Set(bool want) {
+    if (want == active_) return;
+    if (want) {
+        if (GetTickCount64() - lastTryMs_ < 3000) return;
+        lastTryMs_ = GetTickCount64();
+        std::wstring id;
+        auto v = Volume(L"", &id);
+        BOOL was = FALSE;
+        if (!v || id.empty() || FAILED(v->GetMute(&was))) return;
+        mine_ = !was;
+        device_ = id;
+        if (mine_) {
+            FILE* f = _wfopen(note_.c_str(), L"wb");  // first the note, then the mute: a crash in between does no harm
+            if (!f) return;
+            fwrite(id.c_str(), sizeof(wchar_t), id.size(), f);
+            fclose(f);
+            if (FAILED(v->SetMute(TRUE, nullptr))) {
+                _wremove(note_.c_str());
+                return;
+            }
+        }
+        active_ = true;
+        FLOG("audio: speakers muted, a viewer wants the sound only on its side%s", mine_ ? "" : " (they already were)");
+        return;
+    }
+    active_ = false;
+    lastTryMs_ = 0;
+    if (!mine_) return;
+    mine_ = false;
+    auto v = Volume(device_, nullptr);
+    if (!v || FAILED(v->SetMute(FALSE, nullptr))) return;  // device gone: the note stays for the next start
+    _wremove(note_.c_str());
+    FLOG("audio: speakers back on");
+}
+
 }  // namespace flux

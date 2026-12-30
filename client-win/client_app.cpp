@@ -337,6 +337,7 @@ struct Session {
     bool wasMinimized = false;          // UI thread: restoring asks the host for a fresh picture
     bool mouseInside = false;           // UI thread: the pointer is over this window (entering asks for a fresh picture)
     bool keepAwake = false;             // 鎖定畫面睡眠: the host must not lock/sleep from idleness (remembered per host)
+    std::atomic<bool> sendPads{false};  // this PC's gamepads go to the host (off unless turned on; remembered per host)
     bool noWinKey = false;              // 關閉傳送 Windows 鍵: Win (and Win+key) stay on this PC (remembered per host)
     HWND fab = nullptr;                 // floating paw button over the picture
     bool isPhone = false;               // the host is a phone (controlled mode): touch + system buttons
@@ -545,7 +546,7 @@ void PadThread() {
         if (!s || !s->connected || s->closing) continue;
         for (DWORD i = 0; i < 4; i++) {
             XINPUT_STATE st = states[i];
-            bool on = present[i];
+            bool on = present[i] && s->sendPads;  // turned off: the ones the host has are unplugged
             bool was = (s->padsAttached >> i) & 1;
             if (on != was) {
                 s->padsAttached = on ? (s->padsAttached | (1 << i)) : (s->padsAttached & ~(1 << i));
@@ -813,7 +814,7 @@ bool HotKey(Session* s, DWORD vk) {
 // picture; a click opens a menu with the session's settings. Its place is remembered as a fraction of the picture.
 
 constexpr int kFabSize = 44;
-enum { FAB_KEEP = 1, FAB_STATS, FAB_FULL, FAB_MOUSE, FAB_SETTINGS, FAB_DISC, FAB_NOWIN, FAB_PK0 = 50, FAB_QK0 = 70, FAB_DISP0 = 100 };
+enum { FAB_KEEP = 1, FAB_STATS, FAB_FULL, FAB_MOUSE, FAB_SETTINGS, FAB_DISC, FAB_NOWIN, FAB_PADS, FAB_PK0 = 50, FAB_QK0 = 70, FAB_DISP0 = 100 };
 
 // 快速指令 (PC hosts). Host actions are done by the remote RRC itself; the rest are key combos sent as keystrokes.
 struct QuickCmd {
@@ -872,6 +873,13 @@ void SetNoWinKey(Session* s, bool on) {
                 : L"Windows 鍵恢復傳送到遠端");
 }
 
+void SetSendPads(Session* s, bool on) {
+    s->sendPads = on;
+    g_ini["pads_" + (s->hostIdentity.empty() ? "name_" + s->name : s->hostIdentity)] = on ? "1" : "0";
+    win::SaveIni(g_iniPath, g_ini);
+    Toast(s, on ? L"這台電腦的手把會傳到遠端（這個視窗在最前面時）" : L"已停止傳送手把：手把只作用在這台電腦");
+}
+
 void FabMenu(Session* s) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, FAB_DISC, L"中斷連線");
@@ -894,6 +902,7 @@ void FabMenu(Session* s) {
     AppendMenuW(m, MF_STRING | (s->keepAwake ? MF_CHECKED : 0), FAB_KEEP, L"鎖定畫面睡眠（遠端不因閒置鎖定／睡眠）");
     if (!s->isPhone)
         AppendMenuW(m, MF_STRING | (s->noWinKey ? MF_CHECKED : 0), FAB_NOWIN, L"關閉傳送 Windows 鍵（Windows 鍵不傳到遠端）");
+    AppendMenuW(m, MF_STRING | (s->sendPads ? MF_CHECKED : 0), FAB_PADS, L"把這台電腦的手把傳到遠端");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     if (s->displayCount > 1) {
         HMENU d = CreatePopupMenu();
@@ -914,6 +923,7 @@ void FabMenu(Session* s) {
     switch (cmd) {
     case FAB_KEEP: SetKeepAwake(s, !s->keepAwake); break;
     case FAB_NOWIN: SetNoWinKey(s, !s->noWinKey); break;
+    case FAB_PADS: SetSendPads(s, !s->sendPads); break;
     case FAB_STATS: HotKey(s, g_set.hkStats); break;
     case FAB_FULL: HotKey(s, g_set.hkFullscreen); break;
     case FAB_MOUSE: HotKey(s, g_set.hkMouse); break;
@@ -1463,8 +1473,8 @@ LRESULT CALLBACK StreamProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         wchar_t buf[320];
-        swprintf(buf, 320, L"%s%s  ·  %dx%d %s  ·  %.0f fps  ·  %.1f Mbps  ·  延遲 %.1f ms  ·  RTT %.1f ms",
-                 s->keepAwake ? L"🔒 鎖定畫面睡眠中 · " : L"", win::Wide(s->name).c_str(),
+        swprintf(buf, 320, L"%s%s%s  ·  %dx%d %s  ·  %.0f fps  ·  %.1f Mbps  ·  延遲 %.1f ms  ·  RTT %.1f ms",
+                 s->keepAwake ? L"🔒 鎖定畫面睡眠中 · " : L"", s->sendPads ? L"🎮 手把傳送中 · " : L"", win::Wide(s->name).c_str(),
                  (int)s->videoW, (int)s->videoH, s->hevc ? L"HEVC" : L"H.264", st.fps, st.mbps, s->latencyUs / 1000.0,
                  st.rttUs / 1000.0);
         if (!s->fullscreen) SetWindowTextW(h, buf);
@@ -1836,6 +1846,8 @@ Session* CreateSession(const ConnectTarget& t, const std::string& name, bool tra
         s->keepAwake = !s->transferOnly && it != g_ini.end() && it->second == "1";
         auto nw = g_ini.find("nowinkey_" + (s->hostIdentity.empty() ? "name_" + s->name : s->hostIdentity));
         s->noWinKey = nw != g_ini.end() && nw->second == "1";
+        auto pd = g_ini.find("pads_" + (s->hostIdentity.empty() ? "name_" + s->name : s->hostIdentity));
+        s->sendPads = pd != g_ini.end() && pd->second == "1";
     }
     uint32_t sid = s->id;
     ClientEndpoint::Callbacks cb;

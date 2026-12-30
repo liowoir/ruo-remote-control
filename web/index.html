@@ -72,6 +72,14 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 #fab{position:absolute;width:48px;height:48px;border-radius:50%;background:rgba(23,26,33,.82);border:1px solid #3a4150;display:flex;align-items:center;justify-content:center;
   touch-action:none;color:var(--accent);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 #fab svg{width:24px;height:24px}
+#fab.dock{border-radius:9px;opacity:.6}                       /* pulled to an edge: a slim tab */
+#fab.dock:before{content:"";position:absolute;inset:-14px}    /* still easy to hit */
+#fab.dock svg{display:none}
+#fab.dock:after{content:"";border-radius:2px;background:var(--accent)}
+#fab.dl,#fab.dr{width:14px;height:56px} #fab.dl:after,#fab.dr:after{width:3px;height:26px}
+#fab.dt,#fab.db{width:56px;height:14px} #fab.dt:after,#fab.db:after{width:26px;height:3px}
+#fab.dl{border-left:0;border-radius:0 9px 9px 0} #fab.dr{border-right:0;border-radius:9px 0 0 9px}
+#fab.dt{border-top:0;border-radius:0 0 9px 9px} #fab.db{border-bottom:0;border-radius:9px 9px 0 0}
 #kbd{position:fixed;left:-1000px;top:0;width:10px;height:10px;opacity:0;font-size:16px}
 #mbtns{position:absolute;bottom:calc(var(--safe-b) + 24px);left:0;right:0;display:flex;justify-content:space-between;padding:0 calc(var(--safe-l) + 30px);pointer-events:none}
 #mbtns div{pointer-events:auto;width:92px;height:62px;border-radius:16px;background:rgba(23,26,33,.75);border:1px solid #3a4150;display:flex;align-items:center;justify-content:center;font-weight:700}
@@ -174,6 +182,8 @@ input[type=range]{width:100%;accent-color:var(--accent)}
   <div class="opt"><div class="l">自然捲動<div class="s">兩指往下滑，畫面內容往下</div></div><input type="checkbox" class="sw" id="oNat"></div>
   <div class="opt"><div class="l">顯示滑鼠按鍵<div class="s">觸控板模式拖曳用</div></div><input type="checkbox" class="sw" id="oMb"></div>
 
+  <div class="opt"><div class="l">顯示滑鼠游標<div class="s">關閉後畫面上不顯示電腦的游標，操作不受影響</div></div><input type="checkbox" class="sw" id="oCur"></div>
+
   <h3>顯示器</h3>
   <div class="seg" id="segDisp"></div>
 
@@ -188,7 +198,8 @@ input[type=range]{width:100%;accent-color:var(--accent)}
   <div class="opt"><div class="l">固定流量<div class="s">不自動降低畫質</div></div><input type="checkbox" class="sw" id="oFixed"></div>
 
   <h3>聲音</h3>
-  <div class="opt"><div class="l">播放電腦的聲音</div><input type="checkbox" class="sw" id="oAudio" checked></div>
+  <div class="seg" id="segSnd"><button data-v="host">只在電腦</button><button data-v="here">只在這裡</button><button data-v="both">兩邊都有</button></div>
+  <div class="opt"><div class="l"><div class="s" id="sndNote"></div></div></div>
   <input type="range" id="rVol" min="0" max="100" value="100">
 
   <h3>電腦</h3>
@@ -228,7 +239,7 @@ const te = new TextEncoder(), td = new TextDecoder();
 const MSG = {CONFIG:3, BYE:4, KEY:10, MBTN:11, MABS:12, MREL:13, WHEEL:14, TEXT:15, PAD_ATTACH:16, CUR_SHAPE:20, CUR_USE:21, SET_DISPLAY:30,
              SET_QUALITY:31, HOST_STATS:32, HOST_INFO:33, INPUT_MODE:40};
 const BULK = {CLIP_TEXT:1, CLIP_FILES:2, FILE_GET:3, FILE_DATA:4, FILE_ERROR:5, FILE_DONE:6, FILE_CANCEL:7};
-const QF = {FIXED:1, NO_AUDIO:4, KEEP_AWAKE:8};
+const QF = {FIXED:1, NO_AUDIO:4, KEEP_AWAKE:8, MUTE_HOST:16};
 
 // ---------------------------------------------------------------- settings (kept in the browser)
 const store = {
@@ -238,7 +249,7 @@ const store = {
 const S = {
   touch: store.get('touch', 'direct'), speed: store.get('speed', 16), natural: store.get('natural', true), mbtns: store.get('mbtns', false),
   mode: store.get('mode', 1), kbps: store.get('kbps', 20), fps: store.get('fps', 60), res: store.get('res', 0), fixed: store.get('fixed', false),
-  audio: store.get('audio', true), vol: store.get('vol', 100), awake: store.get('awake', false), stats: store.get('stats', false),
+  sound: store.get('sound', store.get('audio', true) ? 'both' : 'host'), cursor: store.get('cursor', true), vol: store.get('vol', 100), awake: store.get('awake', false), stats: store.get('stats', false),
   text: store.get('text', false), fab: store.get('fab', null)
 };
 
@@ -436,7 +447,7 @@ function enterStream(){
   $('#pName').textContent = hostInfo.name || 'RRC';
   $('#pVer').textContent = '主機 RRC v' + hostInfo.version + ' · 網頁版';
   sendQuality();
-  if (S.audio) wsSend(0x15, [1]);
+  wsSend(0x15, [hearHere() ? 1 : 0]);
   startPing();
   pollPads(true);
   layout();
@@ -558,6 +569,7 @@ class P extends AudioWorkletProcessor{
     return true; }
 }
 registerProcessor('rrc-pcm',P);`;
+const hearHere = () => S.sound !== 'host';   // host = only the PC's speakers, here = only this device, both
 async function audioInit(){
   if (actx) { if (actx.state !== 'running') actx.resume(); return; }
   try{
@@ -576,7 +588,7 @@ async function audioInit(){
   }catch(e){ console.warn('audio', e); actx = null; }
 }
 function onPcm(d){
-  if (!pcm || !S.audio || !actx || actx.state !== 'running') return;
+  if (!pcm || !hearHere() || !actx || actx.state !== 'running') return;
   const n = (d.length >> 2);
   const s16 = new Int16Array(d.buffer.slice(d.byteOffset, d.byteOffset + n * 4));
   const f = new Float32Array(n * 2);
@@ -656,7 +668,7 @@ function onCursorPos(d){
   drawCursor();
 }
 function drawCursor(){
-  if (!curShape || !curNorm.vis || !vw){ curEl.style.display = 'none'; return; }
+  if (!S.cursor || !curShape || !curNorm.vis || !vw){ curEl.style.display = 'none'; return; }
   const r = cv.getBoundingClientRect(), sc = r.width / vw;
   const sr = stage.getBoundingClientRect();
   if (curEl.width !== curShape.w || curEl.height !== curShape.h || curEl._id !== curShape){
@@ -675,7 +687,7 @@ function sendQuality(){
   let maxW = 0, maxH = 0;
   if (S.res === 0){ maxW = Math.min(3840, Math.round(Math.max(screen.width, screen.height) * dpr)); maxH = Math.min(2160, Math.round(Math.min(screen.width, screen.height) * dpr)); }
   else if (S.res === 1920){ maxW = 1920; maxH = 1080; } else { maxW = 1280; maxH = 720; }
-  const flags = (S.fixed ? QF.FIXED : 0) | (S.audio ? 0 : QF.NO_AUDIO) | (S.awake ? QF.KEEP_AWAKE : 0);
+  const flags = (S.fixed ? QF.FIXED : 0) | (hearHere() ? 0 : QF.NO_AUDIO) | (S.sound === 'here' ? QF.MUTE_HOST : 0) | (S.awake ? QF.KEEP_AWAKE : 0);
   const b = new Uint8Array(4 + 2 + 2 + 2 + 1 + 1 + 1 + 4); const v = new DataView(b.buffer);
   v.setUint32(0, S.kbps * 1000, true); u16(v, 4, S.fps); u16(v, 6, maxW); u16(v, 8, maxH); b[10] = S.mode; b[11] = flags; b[12] = 1;   // 1 = H.264 only
   v.setUint32(13, S.fixed ? S.kbps * 1000 : Math.min(S.kbps * 1000, 4000), true);
@@ -1103,18 +1115,30 @@ let fdrag = null;
 fab.addEventListener('pointerdown', e => { try{ fab.setPointerCapture(e.pointerId); }catch(err){} fdrag = {x:e.clientX, y:e.clientY, l:fab.offsetLeft, t:fab.offsetTop, moved:false}; e.preventDefault(); e.stopPropagation(); });
 fab.addEventListener('pointermove', e => {
   if (!fdrag) return; const dx = e.clientX - fdrag.x, dy = e.clientY - fdrag.y;
-  if (Math.hypot(dx, dy) > 6) fdrag.moved = true;
+  if (!fdrag.moved && Math.hypot(dx, dy) > 6){
+    fdrag.moved = true;
+    if (fab.classList.contains('dock')){ fabDock(''); const r = stage.getBoundingClientRect(); fdrag.l = fdrag.x - r.left - 24; fdrag.t = fdrag.y - r.top - 24; }  // full size again, under the finger
+  }
   if (fdrag.moved){ fab.style.left = Math.max(0, Math.min(stage.clientWidth - 48, fdrag.l + dx)) + 'px'; fab.style.top = Math.max(0, Math.min(stage.clientHeight - 48, fdrag.t + dy)) + 'px'; }
 });
 fab.addEventListener('pointerup', e => {
   if (!fdrag) return;
-  if (fdrag.moved){ store.set('fab', [fab.offsetLeft / stage.clientWidth, fab.offsetTop / stage.clientHeight]); } else openPanel(!panel.classList.contains('on'));
+  if (fdrag.moved){
+    const W = stage.clientWidth, H = stage.clientHeight, x = fab.offsetLeft, y = fab.offsetTop;
+    const d = [['l', x], ['r', W - 48 - x], ['t', y], ['b', H - 48 - y]].sort((p, q) => p[1] - q[1])[0];
+    S.fab = [x / W, y / H, d[1] <= 6 ? d[0] : '']; store.set('fab', S.fab);
+    placeFab();
+  } else openPanel(!panel.classList.contains('on'));
   fdrag = null;
 });
-function placeFab(){
-  const p = S.fab || [0.97, 0.45];
-  fab.style.left = Math.max(0, Math.min(stage.clientWidth - 48, p[0] * stage.clientWidth)) + 'px';
-  fab.style.top = Math.max(0, Math.min(stage.clientHeight - 48, p[1] * stage.clientHeight)) + 'px';
+function fabDock(d){ for (const k of 'lrtb') fab.classList.toggle('d' + k, k === d); fab.classList.toggle('dock', !!d); }
+function placeFab(){   // S.fab = [x, y, the edge it is tucked into: l r t b or '']
+  const p = S.fab || [0.97, 0.45], W = stage.clientWidth, H = stage.clientHeight, d = p[2] || '';
+  fabDock(d);
+  const w = d === 'l' || d === 'r' ? 14 : d ? 56 : 48, h = d === 'l' || d === 'r' ? 56 : d ? 14 : 48;
+  const x = d === 'l' ? 0 : d === 'r' ? W - w : p[0] * W, y = d === 't' ? 0 : d === 'b' ? H - h : p[1] * H;
+  fab.style.left = Math.max(0, Math.min(W - w, x)) + 'px';
+  fab.style.top = Math.max(0, Math.min(H - h, y)) + 'px';
 }
 $('#pClose').onclick = () => openPanel(false);
 stage.addEventListener('pointerdown', e => { if (panel.classList.contains('on') && !e.target.closest('#panel,#fab')) openPanel(false); }, true);
@@ -1141,7 +1165,10 @@ seg('#segMode', 'mode', sendQuality); seg('#segFps', 'fps', sendQuality); seg('#
 sw('#oNat', 'natural'); sw('#oMb', 'mbtns', () => $('#mbtns').classList.toggle('hide', !S.mbtns));
 sw('#oFixed', 'fixed', sendQuality); sw('#oAwake', 'awake', sendQuality); sw('#oStats', 'stats');
 sw('#oText', 'text', () => { if (S.text) kbd.focus(); else kbd.blur(); });
-sw('#oAudio', 'audio', () => { sendQuality(); wsSend(0x15, [S.audio ? 1 : 0]); if (S.audio) audioInit(); });
+const sndNote = () => { $('#sndNote').textContent = {host:'這裡不播放，電腦照常出聲', here:'電腦的喇叭會靜音，斷線後自動恢復', both:'電腦和這裡同時出聲'}[S.sound]; $('#rVol').disabled = !hearHere(); };
+seg('#segSnd', 'sound', () => { sndNote(); sendQuality(); wsSend(0x15, [hearHere() ? 1 : 0]); if (hearHere()) audioInit(); else if (pcm) pcm.port.postMessage({clear:true}); });
+sndNote();
+sw('#oCur', 'cursor', () => drawCursor());
 $('#mbtns').classList.toggle('hide', !S.mbtns);
 const rk = $('#rKbps'), vk = $('#vKbps'); rk.value = S.kbps; vk.textContent = S.kbps + ' Mbps';
 rk.oninput = () => { vk.textContent = rk.value + ' Mbps'; }; rk.onchange = () => { S.kbps = Number(rk.value); store.set('kbps', S.kbps); sendQuality(); };

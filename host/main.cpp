@@ -1112,14 +1112,26 @@ static void AudioThread() {
     bool on = false;
     std::vector<float> pcm;
     uint32_t seq = 0;
-    uint64_t lastDevCheck = 0, lastFail = 0;
+    uint64_t lastDevCheck = 0, lastFail = 0, lastMuteWant = 0;
+    SpeakerMute speakers(win::AppDataDir() + L"\\muted-output.dat");
+    speakers.Recover();
     while (g_running) {
         std::vector<uint32_t> to;
+        bool mute = false, anyone = false;
         {
             std::lock_guard<std::mutex> lk(g_cmu);
             for (auto& [id, c] : g_clients)
-                if (!(c.caps.flags & (proto::QF_NO_VIDEO | proto::QF_NO_AUDIO))) to.push_back(id);
+                if (!(c.caps.flags & proto::QF_NO_VIDEO)) {
+                    anyone = true;
+                    if (c.caps.flags & proto::QF_NO_AUDIO) continue;
+                    to.push_back(id);
+                    if (c.caps.flags & proto::QF_MUTE_HOST) mute = true;
+                }
         }
+        // A viewer that dropped out may be back in a moment: don't let the speakers blare in between.
+        if (mute) lastMuteWant = NowMs();
+        else if (!anyone && speakers.Active() && NowMs() - lastMuteWant < 10000) mute = true;
+        speakers.Set(mute);
         if (to.empty()) {  // nobody listening: don't touch the audio device at all
             if (on) {
                 cap.Stop();
@@ -1156,6 +1168,7 @@ static void AudioThread() {
         if (!cap.Read(&pcm) || devChanged) {
             cap.Stop();
             on = false;
+            speakers.Set(false);  // (muted again on the new device in the next round)
             FLOG("audio: output device changed or lost, reopening");
             continue;
         }
@@ -1173,6 +1186,7 @@ static void AudioThread() {
         SleepUs(4000);
     }
     cap.Stop();
+    speakers.Set(false);
     if (enc) opus_encoder_destroy(enc);
     CoUninitialize();
 }

@@ -133,7 +133,8 @@ enum : uint8_t { MODE_LOW_LATENCY = 0, MODE_BALANCED = 1, MODE_QUALITY = 2 };
 enum : uint8_t { QF_FIXED_BITRATE = 1,  // flags: don't adapt, always use maxKbps
                  QF_NO_VIDEO = 2,      // transfer-only connection (file send): no capture, no video
                  QF_NO_AUDIO = 4,      // don't send the host's sound
-                 QF_KEEP_AWAKE = 8 };  // keep the host's screen from locking/sleeping while this client is connected
+                 QF_KEEP_AWAKE = 8,    // keep the host's screen from locking/sleeping while this client is connected
+                 QF_MUTE_HOST = 16 };  // silence the host's own speakers while this client listens (it still gets the sound)
 // MSG_HOST_ACTION values
 enum : uint8_t { HA_TASK_MANAGER = 1, HA_KILL_FOREGROUND = 2 };
 // MSG_PHONE_KEY values
