@@ -29,7 +29,8 @@
 
 using namespace flux;
 
-void TrustUiStart(HINSTANCE inst, const flux::Identity& device, const std::wstring& hostIniPath);  // trust_ui.cpp
+// trust_ui.cpp; sample: only show what a request looks like (--ui-test)
+void TrustUiStart(HINSTANCE inst, const flux::Identity& device, const std::wstring& hostIniPath, HWND mainWnd, int panelTop, bool sample);
 std::wstring TrustUiStatus();
 
 namespace {
@@ -3035,8 +3036,9 @@ void CreateLauncher() {
         AddLauncherTray();
         SetTimer(g_launcher, 13, 60000, nullptr);  // GitHub update check
         RegisterThisDevice();                      // (no-op unless signed in to Google)
-        TrustUiStart(g_inst, g_identity, HostIniPath());  // signed control: approvals, this PC's own request
+        TrustUiStart(g_inst, g_identity, HostIniPath(), g_launcher, S(kTop), false);  // signed control: approvals, this PC's own request
     }
+    if (!g_uiTest.empty()) TrustUiStart(g_inst, g_identity, HostIniPath(), g_launcher, S(kTop), true);
     if (!g_uiTest.empty()) HideForTest(g_launcher);
     else if (helper) ShowWindow(g_launcher, SW_SHOWMINNOACTIVE);  // helpers stay out of the way
     else if (!g_startHidden) ShowWindow(g_launcher, SW_SHOW);

@@ -289,7 +289,7 @@ function openSocket(){
     wsSend(3, b);
   };
   ws.onmessage = onWsMessage;
-  ws.onclose = () => { if (authed) onDisconnected('連線中斷'); else if (wantOpen && !authed) onAuthFail(0, '無法連線'); };
+  ws.onclose = () => { if (authed) onDisconnected('連線中斷'); else if (wantOpen && retry > 0 && retry < 30) onDisconnected('連線中斷');  /* it was connected before (e.g. RRC restarting for an update): keep trying for about 2 minutes */ else if (wantOpen){ retry = 0; onAuthFail(0, '無法連線'); } };
   ws.onerror = () => {};
 }
 
@@ -322,7 +322,7 @@ function onWsMessage(ev){
       if (d[1] !== 1){
         if (d[2] === 7){  // this browser waits for approval on one of the owner's trusted computers
           const n = d.length >= 5 ? d[3] | (d[4] << 8) : 0, code = td.decode(d.subarray(5, 5 + n));
-          onAuthFail(7, '這個瀏覽器還沒被核准。請在你已信任的電腦上，對 RRC 跳出的視窗按「核准」（最慢約 30 秒出現，在主螢幕中央）。核准後這裡會自動連線，不用一直按。' + (code ? '確認碼：' + code + '（兩邊要相同）' : '請重新整理頁面再試。'));
+          onAuthFail(7, '這個瀏覽器還沒被核准。請在你已信任的電腦上，打開 RRC 視窗，在最上方按「核准」（最慢約 30 秒出現，視窗會閃爍）。核准後這裡會自動連線，不用一直按。' + (code ? '確認碼：' + code + '（兩邊要相同）' : '請重新整理頁面再試。'));
           clearTimeout(approvalTimer);  // one timer only, however often 連線 is pressed
           if (code) approvalTimer = setTimeout(() => { if (!authed && !wantOpen) openSocket(); }, 5000);  // keep asking until approved
           return;
