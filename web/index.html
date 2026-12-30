@@ -274,6 +274,7 @@ function bulk(type, body){
 
 function openSocket(){
   wantOpen = true;
+  clearTimeout(approvalTimer);
   if (ws){ try{ ws.onclose = null; ws.close(); }catch(e){} }
   authed = false;
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
@@ -301,6 +302,7 @@ function onDisconnected(why){
   setTimeout(() => { if (wantOpen && !authed) openSocket(); }, Math.min(5000, 800 * retry));
 }
 
+let approvalTimer = 0;
 const REASONS = {1:'密碼不對（這台電腦沒有綁定帳號時要輸入密碼）', 2:'這個 Tailscale 帳號不在允許名單：這台電腦已綁定 Google 帳號，只有同一個帳號登入 Tailscale 的裝置能連',
                  3:'密碼試太多次，請 1 分鐘後再試', 4:'連線數已滿', 5:'這台電腦關閉了網頁連線', 6:'這台電腦不接受手機／平板（網頁）連線'};
 function onAuthFail(reason, text){
@@ -320,8 +322,9 @@ function onWsMessage(ev){
       if (d[1] !== 1){
         if (d[2] === 7){  // this browser waits for approval on one of the owner's trusted computers
           const n = d.length >= 5 ? d[3] | (d[4] << 8) : 0, code = td.decode(d.subarray(5, 5 + n));
-          onAuthFail(7, '這個瀏覽器還沒被核准。請在你已信任的電腦上，對 RRC 跳出的視窗按「核准」。' + (code ? '確認碼：' + code + '（兩邊要相同）' : '請重新整理頁面再試。'));
-          if (code) setTimeout(() => { if (!authed && !wantOpen) openSocket(); }, 5000);  // keep asking until approved
+          onAuthFail(7, '這個瀏覽器還沒被核准。請在你已信任的電腦上，對 RRC 跳出的視窗按「核准」（最慢約 30 秒出現，在主螢幕中央）。核准後這裡會自動連線，不用一直按。' + (code ? '確認碼：' + code + '（兩邊要相同）' : '請重新整理頁面再試。'));
+          clearTimeout(approvalTimer);  // one timer only, however often 連線 is pressed
+          if (code) approvalTimer = setTimeout(() => { if (!authed && !wantOpen) openSocket(); }, 5000);  // keep asking until approved
           return;
         }
         onAuthFail(d[2]); return;

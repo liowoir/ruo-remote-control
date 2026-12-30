@@ -106,8 +106,15 @@ void ShowPopup(const trustsync::Pending& p, bool sameCode) {
     mk(L"BUTTON", L"核准", WS_TABSTOP, 16, 292, 120, 36, 1);
     mk(L"BUTTON", L"拒絕", WS_TABSTOP, 146, 292, 120, 36, 2);
     mk(L"BUTTON", L"稍後", WS_TABSTOP, 276, 292, 120, 36, 3);
-    // Never steal focus (a game may be running): show without activating and flash the taskbar button.
-    SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // Never steal focus (a game may be running): show without activating and flash the taskbar button. Always on top
+    // and in the middle of the main screen, or it opens behind the other windows and nobody sees it.
+    RECT wa{}, wr{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    GetWindowRect(h, &wr);
+    static int cascade = 0;  // several requests at once: don't cover one with the other
+    int off = S(28) * (cascade++ % 6);
+    SetWindowPos(h, HWND_TOPMOST, wa.left + (wa.right - wa.left - (wr.right - wr.left)) / 2 + off,
+                 wa.top + (wa.bottom - wa.top - (wr.bottom - wr.top)) / 2 + off, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     FLASHWINFO fi{sizeof fi, h, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
     FlashWindowEx(&fi);
     FLOG("trust: approval request from '%s' (kind %d) shown", p.name.c_str(), p.kind);
